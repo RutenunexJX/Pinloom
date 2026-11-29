@@ -47,7 +47,11 @@ if ($readerMetadata.sourceRevision -ne $readerPin.sourceRevision -or
     $readerMetadata.pairedPinloomVersion -ne $PackageVersion -or
     $readerMetadata.upstreamVersion -ne $readerPin.upstreamVersion -or
     $readerMetadata.upstreamRevision -ne $readerPin.upstreamRevision -or
-    $readerMetadata.customVersion -ne $readerPin.customVersion) {
+    $readerMetadata.customVersion -ne $readerPin.customVersion -or
+    $readerPin.pairedPinloomVersion -ne $PackageVersion -or
+    $readerMetadata.deskGridSession.contract -ne $readerPin.deskGridSession.contract -or
+    $readerMetadata.files.'SumatraPDF.exe' -ne $readerPin.deskGridSession.executableSha256 -or
+    $readerMetadata.files.'source/SumatraPDF-source.zip' -ne $readerPin.deskGridSession.sourceArchiveSha256) {
     throw 'Reader provenance does not match the pinned source and Pinloom version.'
 }
 foreach ($entry in $readerMetadata.files.PSObject.Properties) {
@@ -58,6 +62,10 @@ foreach ($entry in $readerMetadata.files.PSObject.Properties) {
 }
 foreach ($name in @('SumatraPDF.exe', 'source/SumatraPDF-source.zip', 'source/pinloom-customization.patch', 'source/Compile-Reader.ps1', 'licenses/COPYING', 'licenses/mupdf/COPYING')) {
     if (-not $readerMetadata.files.PSObject.Properties[$name]) { throw "Missing managed reader payload: $name" }
+}
+foreach ($name in @('Build-DeskGridReader.ps1', 'deskgrid/PinloomDeskGrid.cpp', 'deskgrid/PinloomDeskGrid.h', 'deskgrid/reader-hooks.patch')) {
+    $sourceHash = (Get-FileHash -LiteralPath (Join-Path $repositoryRoot "integrations/sumatra/$name") -Algorithm SHA256).Hash
+    if ($readerMetadata.files."source/$name" -ne $sourceHash) { throw "Mismatched DeskGrid reader build input: $name" }
 }
 $actualReaderFiles = @(Get-ChildItem -LiteralPath $ReaderDirectory -File -Recurse)
 if ($actualReaderFiles.Count -ne @($readerMetadata.files.PSObject.Properties).Count + 1) { throw 'Unrecorded reader payload file.' }
@@ -254,7 +262,7 @@ $packageReadme = @(
     "Licensing: see LICENSE, NOTICE, THIRD-PARTY-NOTICES.md and licenses/.",
     "Pinloom is a resident application; Shift+Space opens its command window.",
     "Only the Ela UI is supported; leave PINLOOM_UI_STYLE unset or set it to ela.",
-    "Configure the data directory, default root, SumatraPDF, and Obsidian paths",
+    "Configure the data directory and SumatraPDF path",
     "from Pinloom Settings. User databases are not stored in this release folder."
 )
 $packageReadme | Set-Content -LiteralPath (Join-Path $packageDirectory "README.txt") -Encoding UTF8
@@ -327,7 +335,7 @@ $metadataPath = Join-Path $outputRootPath 'release-metadata.json'
     backend = $controlBackend
     nativePdfReader = $readerMetadata
     pdfPreviewRuntime = $previewMetadata
-    databaseSchema = 16
+    databaseSchema = 17
     packageDirectory = $packageDirectory
     fileCount = $packageFiles.Count
     generatedUtc = [DateTime]::UtcNow.ToString('o')

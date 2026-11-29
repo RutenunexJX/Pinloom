@@ -1,0 +1,232 @@
+diff --git a/premake5.lua b/premake5.lua
+--- a/premake5.lua
++++ b/premake5.lua
+@@ -283,6 +283,7 @@
+   }
+ 
+   project "unrar"
++    buildoptions { "/source-charset:.1252" } -- legacy upstream comments contain CP1252 bytes
+     kind "StaticLib"
+     language "C++"
+     optimized_conf()
+diff --git a/premake5.files.lua b/premake5.files.lua
+--- a/premake5.files.lua
++++ b/premake5.files.lua
+@@ -756,6 +756,8 @@
+     "SettingsStructs.*",
+     "SimpleBrowserWindow.*",
+     "SumatraPDF.cpp",
++    "PinloomDeskGrid.cpp",
++    "PinloomDeskGrid.h",
+     "PinloomCapture.cpp",
+     "PinloomCapture.h",
+     "SumatraPDF.h",
+diff --git a/src/SumatraPDF.cpp b/src/SumatraPDF.cpp
+--- a/src/SumatraPDF.cpp
++++ b/src/SumatraPDF.cpp
+@@ -75,6 +75,7 @@
+ #include "SearchAndDDE.h"
+ #include "Selection.h"
+ #include "PinloomCapture.h"
++#include "PinloomDeskGrid.h"
+ #include "StressTesting.h"
+ #include "HomePage.h"
+ #include "SumatraDialogs.h"
+@@ -478,7 +479,7 @@
+         return str::Dup(pwd);
+     }
+ 
+-    if (IsStressTesting()) {
++    if (IsStressTesting() || PinloomDeskGridOpening()) {
+         return nullptr;
+     }
+ 
+@@ -1496,7 +1497,7 @@
+     win->favLabelWithClose->SetLabel(_TRA("Favorites"));
+ }
+ 
+-static MainWindow* CreateMainWindow() {
++MainWindow* CreateMainWindow() {
+     Rect windowPos = gGlobalPrefs->windowPos;
+     if (!windowPos.IsEmpty()) {
+         EnsureAreaVisibility(windowPos);
+diff --git a/src/SumatraPDF.h b/src/SumatraPDF.h
+--- a/src/SumatraPDF.h
++++ b/src/SumatraPDF.h
+@@ -182,6 +182,7 @@
+ MainWindow* LoadDocument(LoadArgs* args);
+ MainWindow* LoadDocumentFinish(LoadArgs* args);
+ void StartLoadDocument(LoadArgs* args);
++MainWindow* CreateMainWindow();
+ MainWindow* CreateAndShowMainWindow(SessionData* data = nullptr);
+ DocController* CreateControllerForEngineOrFile(EngineBase* engine, const char* path, PasswordUI* pwdUI,
+                                                MainWindow* win);
+diff --git a/src/SumatraStartup.cpp b/src/SumatraStartup.cpp
+--- a/src/SumatraStartup.cpp
++++ b/src/SumatraStartup.cpp
+@@ -20,6 +20,7 @@
+ 
+ #include "SumatraConfig.h"
+ #include "PinloomCapture.h"
++#include "PinloomDeskGrid.h"
+ 
+ #include "wingui/UIModels.h"
+ #include "wingui/Layout.h"
+@@ -2142,7 +2143,12 @@
+         return RunInstaller();
+     }
+ 
+-    ParseFlags(GetCommandLineW(), flags);
++    const auto deskGrid = ConfigurePinloomDeskGrid();
++    if (deskGrid == DeskGridStartup::Failed) {
++        FinishPinloomDeskGrid();
++        return 2;
++    }
++    if (deskGrid == DeskGridStartup::Ordinary) ParseFlags(GetCommandLineW(), flags);
+     gCli = &flags;
+ 
+     if (gCli->silent) {
+@@ -2367,6 +2373,15 @@
+     }
+ 
+     if (!InstanceInit()) {
++        goto Exit;
++    }
++
++    if (deskGrid == DeskGridStartup::Prepared) {
++        gIsStartup = false;
++        gGlobalPrefs->rememberOpenedFiles = false;
++        RestrictPolicies(Perm::SavePreferences);
++        if (LoadLibmupdf() && OpenPinloomDeskGridDocument()) exitCode = RunMessageLoop();
++        FinishPinloomDeskGrid();
+         goto Exit;
+     }
+ 
+diff --git a/src/SumatraPDF.rc b/src/SumatraPDF.rc
+--- a/src/SumatraPDF.rc
++++ b/src/SumatraPDF.rc
+@@ -50,11 +50,16 @@
+             VALUE "ProductName", kAppName
+             VALUE "ProductVersion", VER_RESOURCE_STR
+             VALUE "CompanyName", kPublisherStr
++            VALUE "DeskGridSession", "deskgrid.pinloom/v1"
+         END
++        BLOCK "040904b0"
++        BEGIN
++            VALUE "DeskGridSession", "deskgrid.pinloom/v1"
++        END
+     END
+     BLOCK "VarFileInfo"
+     BEGIN
+-        VALUE "Translation", 0x409, 1252
++        VALUE "Translation", 0x409, 1252, 0x409, 1200
+     END
+ END
+ 
+diff --git a/src/PinloomCapture.cpp b/src/PinloomCapture.cpp
+--- a/src/PinloomCapture.cpp
++++ b/src/PinloomCapture.cpp
+@@ -28,6 +28,7 @@
+ #include "Commands.h"
+ #include "Notifications.h"
+ #include "PinloomCapture.h"
++#include "PinloomDeskGrid.h"
+ #include <commdlg.h>
+ #include <shlobj.h>
+ #include <string>
+@@ -90,6 +91,8 @@
+     auto user = ProfilePath(L"PinloomIntegration.user.ini");
+     GetPrivateProfileStringW(L"Pinloom", key, L"{missing}", value, dimof(value), user.c_str());
+     if (wcscmp(value, L"{missing}") != 0) return value;
++    if (wcscmp(key, L"LibraryPath") == 0 && !PinloomDeskGridLibrary().empty())
++        return Wide(PinloomDeskGridLibrary());
+     auto legacy = ExeDirectory() + L"\\PinloomIntegration.ini";
+     GetPrivateProfileStringW(L"Pinloom", key, L"", value, dimof(value), legacy.c_str());
+     return value;
+@@ -757,8 +760,8 @@
+     }
+     return false;
+ }
+-bool PinloomCaptureCopyData(MainWindow* receiving,const COPYDATASTRUCT* data,LRESULT* result) {
+-    if (!data || data->dwData!=kBridgeMessage) return false;
++bool PinloomCaptureCopyData(MainWindow* receiving,const COPYDATASTRUCT* data,LRESULT* result, bool inPlace) {
++    if (!data || data->dwData!=kBridgeMessage || (!inPlace && !PinloomDeskGridLibrary().empty())) return false;
+     *result=0;
+     if (!data->lpData || data->cbData<2 || data->cbData>1024*1024) return true;
+     std::string payload((const char*)data->lpData,data->cbData);
+@@ -794,9 +797,10 @@
+     }
+     RectF region(coordinates[0],coordinates[1],coordinates[2]-coordinates[0],coordinates[3]-coordinates[1]);
+     if (path.empty() || page<1 || region.IsEmpty()) return true;
+-    auto win=FindMainWindowByFile(path.c_str(),false);
++    auto win=inPlace ? receiving : FindMainWindowByFile(path.c_str(),false);
++    if (inPlace && (!win || !win->CurrentTab() || !path::IsSame(win->CurrentTab()->filePath,path.c_str()))) return true;
+     if (PinloomCaptureIsActive(win?win:receiving)) { *result=2; return true; }
+-    if (win) FindMainWindowByFile(path.c_str(),true);
++    if (win && !inPlace) FindMainWindowByFile(path.c_str(),true);
+     if (!win) { LoadArgs args(path.c_str(),receiving); args.activateExisting=true; args.noPlaceWindow=true; win=LoadDocument(&args); }
+     if (!win || !win->AsFixed() || !win->AsFixed()->ValidPageNo(page) || PinloomCaptureIsActive(win)) return true;
+     auto dm=win->AsFixed(); auto engine=AsEngineMupdf(dm->GetEngine());
+@@ -810,7 +814,52 @@
+         auto tab=win->CurrentTab(); tab->selectionOnPage=new Vec<SelectionOnPage>(); tab->selectionOnPage->Append(SelectionOnPage(page,&region));
+         tab->selectionIsRectangle=true; win->showSelection=true;
+     }
+-    dm->ScrollTo(page,region,0); ScheduleRepaint(win,0); win->Focus();
++    if (!inPlace) { dm->ScrollTo(page,region,0); ScheduleRepaint(win,0); win->Focus(); }
+     *result=1;
+     return true;
+ }
++
++std::string QuotePinloomJson(const std::string& text) { return JsonString(text); }
++
++bool ResolvePinloomDeskGridPdf(const std::string& target, const std::string& locator,
++                             std::string& position, std::string& library, std::string& profile, std::string& error) {
++    std::wstring exe = ExeDirectory() + L"\\..\\pinloom_cli.exe";
++    if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) exe = ExeDirectory() + L"\\pinloom_cli.exe";
++    std::string input = "{\"target\":" + JsonString(target);
++    if (!locator.empty()) input += ",\"locator\":" + JsonString(locator);
++    const auto reply = RunCli(exe, {L"deskgrid.resolve-pdf", L"--input", L"-"}, input + "}", 5000);
++    if (!reply.ok() || reply.fields.get("/result/contract") != "deskgrid.pinloom/v1") {
++        error = reply.fields.get("/error/message");
++        if (error.empty()) error = "The matching Pinloom CLI could not resolve this PDF or its anchor.";
++        return false;
++    }
++    position = reply.fields.get("/result/position");
++    library = reply.fields.get("/result/library");
++    profile = reply.fields.get("/result/profile");
++    if (!position.empty() && !library.empty() && !profile.empty()) return true;
++    error = "The Pinloom CLI returned an incomplete PDF location.";
++    return false;
++}
++
++bool PreparePinloomDeskGridPosition(MainWindow* win, const std::string& payload, DeskGridPdfPosition& initial) {
++    Fields fields;
++    auto* dm = win->AsFixed();
++    auto* engine = dm ? AsEngineMupdf(dm->GetEngine()) : nullptr;
++    auto* tab = win->CurrentTab();
++    if (!engine || !engine->pdfdoc || !tab || !json::Parse(payload.c_str(), &fields)) return false;
++    const auto path = fields.get("/file");
++    uint64_t size = 0, modified = 0;
++    if (!path::IsSame(tab->filePath, path.c_str()) || !FileStamp(path, size, modified)
++        || fields.get("/documentSize") != std::to_string(size)
++        || fields.get("/documentModifiedMs") != std::to_string(modified)) return false;
++    const int page = atoi(fields.get("/page").c_str());
++    if (!dm->ValidPageNo(page)) return false;
++    const float zoom = (float)atof(fields.get("/zoom").c_str());
++    if (fields.get("/method") != "page") {
++        COPYDATASTRUCT request{kBridgeMessage, (DWORD)payload.size(), (void*)payload.data()};
++        LRESULT result = 0;
++        if (!PinloomCaptureCopyData(win, &request, &result, true) || result != 1) return false;
++    }
++    initial = {page, zoom};
++    return true;
++}
+diff --git a/src/PinloomCapture.h b/src/PinloomCapture.h
+--- a/src/PinloomCapture.h
++++ b/src/PinloomCapture.h
+@@ -18,4 +18,4 @@
+ void PinloomCaptureDocumentClosed(WindowTab*);
+ void PinloomCaptureDestroy(MainWindow*);
+ bool PinloomCaptureDialogMessage(MSG*);
+-bool PinloomCaptureCopyData(MainWindow*, const COPYDATASTRUCT*, LRESULT*);
++bool PinloomCaptureCopyData(MainWindow*, const COPYDATASTRUCT*, LRESULT*, bool inPlace = false);

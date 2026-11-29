@@ -60,7 +60,6 @@ struct PinloomCommandPanelOptions {
     std::function<bool(QString *status)> clipLibraryHandler;
     std::function<bool(QString *status)> anchorCaptureHandler;
     std::function<bool(QString *status)> anchorLibraryHandler;
-    std::function<bool(QString *status)> libraryRootHandler;
     std::function<QStringList(QString *status)> inboxSelectionProvider;
     std::function<QStringList()> inboxTagProvider;
     std::function<std::optional<InboxFileSaveRequest>(
@@ -84,6 +83,8 @@ public:
     void openClipSearch(const QString &query = QString());
     void setPendingInboxFiles(const QStringList &filePaths);
     QStringList pendingInboxFiles() const;
+    bool saveInboxFromCommand(bool requireAnchor = false);
+    bool saveFiles(QStringList filePaths, QWidget *parent, bool requireAnchor = false);
     void focusCommand();
 
     QString statusText() const;
@@ -111,7 +112,6 @@ signals:
     void clipSaved(const QString &clipId);
     void clipLibraryRequested();
     void anchorCaptureRequested();
-    void libraryRootRequested();
     void anchorJumped(const QString &resourceId);
     void resourceOpened(const QString &resourceId);
     void inboxSaved(const QString &resourceId);
@@ -139,14 +139,14 @@ private:
     bool saveClipFromItem(const Pinloom::Ui::ListItem *item);
     bool openClipLibrary();
     bool dispatchCommand(PinloomCommandId id);
-    bool saveInboxFromCommand();
     bool activateUnifiedTarget(const PinloomOpenTarget &target);
     QList<PinloomCommandResultAction> actionsForTarget(const PinloomOpenTarget &target) const;
     bool activateResultActionFromItem(const Pinloom::Ui::ListItem *item);
     void populateActionResults(const PinloomOpenTarget &target, int sourceRow);
     bool restoreResultSelection(const PinloomOpenTarget &target, int fallbackRow);
     std::optional<PinloomClipSaveRequest> promptClipSaveRequest(const ClipSearchResult &result);
-    std::optional<InboxFileSaveRequest> promptInboxSaveRequest(const QString &filePath);
+    std::optional<InboxFileSaveRequest> promptInboxSaveRequest(QWidget *parent, const QString &filePath,
+                                                               bool requireAnchor);
     bool handleInboxDragEnter(QEvent *event);
     bool handleInboxDrop(QEvent *event);
     void setTheme(PinloomCommandTheme theme);

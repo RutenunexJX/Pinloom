@@ -1,5 +1,5 @@
 #include "pinloom/clip/ClipRepository.h"
-#include "pinloom/clip/ObsidianClipStore.h"
+#include <QSettings>
 #include "pinloom/core/AnchorLibraryArchive.h"
 #include "pinloom/core/AnchorLibraryManagement.h"
 #include "pinloom/core/GlobalIdentity.h"
@@ -141,7 +141,7 @@ private slots:
     void sqliteDeletesAnchorsOnLegacyDuplicateFilesAtomically();
     void sqliteDatabaseRestoreRebuildsHistoricalConflicts();
     void serviceWritePathsPreserveDisplayValuesAndSurfaceConflicts();
-    void obsidianSyncReceivesRepositoryConflict();
+    void legacyClipMigrationRollsBackIdentityConflict();
 };
 
 void GlobalIdentityTest::normalizesWithTrimNfkcAndCaseFoldWithoutCollapsingInternalWhitespace()
@@ -798,35 +798,39 @@ void GlobalIdentityTest::serviceWritePathsPreserveDisplayValuesAndSurfaceConflic
     QVERIFY(!library.findResource(QStringLiteral("archive-conflict")).has_value());
 }
 
-void GlobalIdentityTest::obsidianSyncReceivesRepositoryConflict()
+void GlobalIdentityTest::legacyClipMigrationRollsBackIdentityConflict()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    QVERIFY(QDir(dir.path()).mkpath(QStringLiteral(".obsidian")));
-    const auto registry = createInMemoryGlobalIdentityRegistry();
-    InMemoryLibraryRepository library(registry);
-    InMemoryClipRepository clips(registry);
-    QVERIFY(library.upsertResource(
-        fileResource(QStringLiteral("sync-file"), QStringLiteral("Synchronized Identity"))));
-
-    ObsidianClipStoreConfig config;
-    config.vaultPath = dir.path();
-    config.archiveDirectory = QStringLiteral("Pinloom Clips");
-    ObsidianClipStore store(config);
-    Clip document = savedClip(QStringLiteral("sync-clip"),
-                              QStringLiteral(" synchronized identity "));
-    document.storageBackend = ClipStorageBackend::Obsidian;
-    const ObsidianClipWriteResult written = store.writeClip(document);
-    QVERIFY2(written.succeeded(), qPrintable(written.error));
-    QVERIFY(QFileInfo::exists(written.filePath));
-
-    const ObsidianClipSyncResult result = store.synchronize(clips);
-    QCOMPARE(result.skipped, 1);
-    QVERIFY(!result.errors.isEmpty());
-    QVERIFY(result.errors.first().contains(QStringLiteral("conflicts with"),
-                                           Qt::CaseInsensitive));
-    QVERIFY(!clips.findClip(document.id).has_value());
-    QVERIFY(clips.lastIdentityConflict().has_value());
+    const QString archive = dir.filePath("Pinloom Clips");
+    QVERIFY(QDir().mkpath(archive));
+    QSettings profile(dir.filePath("profile.ini"), QSettings::IniFormat);
+    profile.setValue("obsidian/vaultPath", dir.path());
+    const QString identity = dir.filePath("identity.db");
+    SqliteLibraryRepository library;
+    SqliteClipRepository clips;
+    QVERIFY(library.open(dir.filePath("library.db"), identity));
+    QVERIFY(library.initialize());
+    QVERIFY(clips.open(dir.filePath("clips.db"), identity));
+    QVERIFY(clips.initialize());
+    QVERIFY(library.upsertResource(fileResource("existing-file", "Occupied identity")));
+    const auto note = [&](const QString &id, const QByteArray &name) {
+        QFile file(QDir(archive).filePath(id + ".md"));
+        const QByteArray contents = "---\npinloom_type: clip\npinloom_version: 2\npinloom_id: "
+            + id.toUtf8() + "\nname: " + name + "\n---\nbody";
+        return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+    };
+    QVERIFY(note("a-first", "Earlier import"));
+    QVERIFY(note("z-last", "Occupied identity"));
+    QVERIFY(!clips.migrateLegacySavedClips(profile));
+    QVERIFY2(clips.lastError().contains("conflicts with"), qPrintable(clips.lastError()));
+    QVERIFY(clips.clips().isEmpty());
+    QVERIFY(clips.lastIdentityConflict());
+    QVERIFY(note("z-last", "Resolved identity"));
+    QVERIFY2(clips.migrateLegacySavedClips(profile), qPrintable(clips.lastError()));
+    QCOMPARE(clips.savedClips().size(), 2);
+    QVERIFY(clips.migrateLegacySavedClips(profile));
+    QCOMPARE(clips.savedClips().size(), 2);
 }
 
 QTEST_GUILESS_MAIN(GlobalIdentityTest)

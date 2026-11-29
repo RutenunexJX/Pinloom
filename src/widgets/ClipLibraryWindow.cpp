@@ -227,13 +227,6 @@ QString actionDisplayName(ClipActionType action)
         : QStringLiteral("Insert text");
 }
 
-QString storageDisplayName(ClipStorageBackend backend)
-{
-    return backend == ClipStorageBackend::Obsidian
-        ? QStringLiteral("Obsidian")
-        : QStringLiteral("Local database");
-}
-
 } // namespace
 
 ClipLibraryWindow::ClipLibraryWindow(ClipLibraryWindowOptions options, QWidget *parent)
@@ -508,34 +501,41 @@ bool ClipLibraryWindow::editSelectedClip()
     auto *form = new Pinloom::Ui::FormLayout(&dialog);
     auto *nameEdit = Pinloom::Ui::lineEdit(displayName(selected.value()), &dialog);
     auto *aliasesEdit = Pinloom::Ui::lineEdit(selected->aliases.join(QLatin1Char(',')), &dialog);
+    auto *bodyEdit = Ui::plainTextEdit(selected->text, &dialog);
+    bodyEdit->setObjectName(QStringLiteral("clipBodyEdit"));
+    bodyEdit->setTabChangesFocus(true);
+    const QString initialBody = bodyEdit->toPlainText();
     auto *tagsEdit = Pinloom::Ui::lineEdit(selected->tags.join(QStringLiteral(", ")), &dialog);
     auto *pinnedCheck = Pinloom::Ui::checkBox(tr("Pinned"), &dialog);
     pinnedCheck->setChecked(selected->pinned);
     auto *buttons = new Pinloom::Ui::DialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
     form->addRow(tr("Name"), nameEdit);
+    form->addRow(tr("Text"), bodyEdit);
     form->addRow(tr("Aliases"), aliasesEdit);
     form->addRow(tr("Tags"), tagsEdit);
     form->addRow(QString(), pinnedCheck);
     form->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted) {
-        return false;
-    }
-
     Clip updated = selected.value();
-    updated.state = ClipState::Saved;
-    updated.name = nameEdit->text();
-    updated.aliases = valuesFromText(aliasesEdit->text(), false);
-    updated.tags = valuesFromText(tagsEdit->text(), true);
-    updated.pinned = pinnedCheck->isChecked();
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&]() {
+        updated.state = ClipState::Saved;
+        if (bodyEdit->toPlainText() != initialBody) updated.text = bodyEdit->toPlainText();
+        updated.name = nameEdit->text();
+        updated.aliases = valuesFromText(aliasesEdit->text(), false);
+        updated.tags = valuesFromText(tagsEdit->text(), true);
+        updated.pinned = pinnedCheck->isChecked();
+        QString error;
+        if (!options_.saveClipHandler(updated, &error)) {
+            const QString message = error.trimmed().isEmpty() ? tr("Unable to save Clip") : error;
+            setStatus(message);
+            Ui::warning(&dialog, tr("Save Clip"), message);
+            return;
+        }
+        dialog.accept();
+    });
+    if (dialog.exec() != QDialog::Accepted) return false;
     const bool aliasesChanged = updated.aliases != selected->aliases;
     const bool tagsChanged = updated.tags != selected->tags;
-    QString error;
-    if (!options_.saveClipHandler(updated, &error)) {
-        setStatus(error.trimmed().isEmpty() ? tr("Unable to save Clip") : error.trimmed());
-        return false;
-    }
 
     const QString id = updated.id;
     pendingEdits_.remove(id);
@@ -608,8 +608,7 @@ bool ClipLibraryWindow::permanentlyDeleteSelectedClip(bool requireConfirmation)
     if (requireConfirmation
         && Pinloom::Ui::warning(this,
                                 tr("Permanently Remove Clip"),
-                                tr("Permanently remove \"%1\" from Pinloom?\n\n"
-                                   "An Obsidian-backed note is retained and marked as forgotten.")
+                                tr("Permanently remove \"%1\" from Pinloom?")
                                     .arg(displayName(selected.value())),
                                 QMessageBox::Yes | QMessageBox::Cancel,
                                 QMessageBox::Cancel)
@@ -627,24 +626,6 @@ bool ClipLibraryWindow::permanentlyDeleteSelectedClip(bool requireConfirmation)
     pendingEdits_.remove(selected->id);
     refresh();
     setStatus(tr("Permanently removed Clip from Pinloom"));
-    return true;
-}
-
-bool ClipLibraryWindow::openSelectedSource()
-{
-    const std::optional<Clip> selected = selectedClip();
-    if (!selected.has_value() || selected->state == ClipState::Temporary
-        || selected->storageBackend != ClipStorageBackend::Obsidian
-        || !options_.openSourceHandler) {
-        setStatus(tr("This Clip has no configured source note"));
-        return false;
-    }
-    QString error;
-    if (!options_.openSourceHandler(selected->id, &error)) {
-        setStatus(error.trimmed().isEmpty() ? tr("Unable to open Clip source") : error.trimmed());
-        return false;
-    }
-    setStatus(tr("Opened Clip source note"));
     return true;
 }
 
@@ -924,7 +905,7 @@ void ClipLibraryWindow::updatePreview()
         metadata.append(tr("Source URI: %1").arg(selected->sourceUri.trimmed()));
     }
     metadata.append(tr("Action: %1").arg(actionDisplayName(selected->actionType)));
-    metadata.append(tr("Stored in: %1").arg(storageDisplayName(selected->storageBackend)));
+    metadata.append(tr("Stored in: Local database"));
     metadata.append(formattedBytes(selected->sizeBytes));
     previewMetadata_->setText(metadata.join(QStringLiteral("  |  ")));
     previewText_->setPlainText(selected->text);
@@ -1306,15 +1287,9 @@ void ClipLibraryWindow::showContextMenu(const QPoint &position)
             permanentlyDeleteSelectedClip();
         });
     } else {
-        QAction *edit = menu.addAction(selected->state == ClipState::Temporary ? tr("Save as Clip") : tr("Edit metadata"));
+        QAction *edit = menu.addAction(selected->state == ClipState::Temporary ? tr("Save as Clip") : tr("Edit Clip"));
         edit->setEnabled(static_cast<bool>(options_.saveClipHandler));
         connect(edit, &QAction::triggered, this, &ClipLibraryWindow::editSelectedClip);
-
-        QAction *openSource = menu.addAction(tr("Open source note"));
-        openSource->setEnabled(selected->state == ClipState::Saved
-                               && selected->storageBackend == ClipStorageBackend::Obsidian
-                               && static_cast<bool>(options_.openSourceHandler));
-        connect(openSource, &QAction::triggered, this, &ClipLibraryWindow::openSelectedSource);
 
         if (selected->state == ClipState::Saved) {
             menu.addSeparator();

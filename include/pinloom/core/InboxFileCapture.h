@@ -26,8 +26,7 @@ struct InboxFileSaveRequest {
     bool pinned = false;
     InboxFileArchiveMode mode = InboxFileArchiveMode::Link;
     QString managedLibraryDirectory;
-    bool registerAsLibraryRoot = false;
-    QStringList ignoredDirectoryNames;
+    QString anchorName;
 };
 
 struct InboxFileSaveResult {
@@ -43,6 +42,7 @@ struct InboxFileSaveResult {
 
 QString normalizedInboxFilePath(const QString &filePath);
 QString inboxResourceIdForPath(const QString &filePath);
+std::optional<Resource> findFileResource(const ILibraryRepository &repository, const QString &filePath);
 bool isInboxResourceId(const QString &resourceId);
 bool isInboxResource(const Resource &resource);
 QString defaultInboxFileName(const QString &filePath);

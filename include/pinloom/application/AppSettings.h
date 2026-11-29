@@ -7,10 +7,7 @@ namespace Pinloom {
 
 struct PinloomAppSettings {
     QString sumatraPdfExecutablePath;
-    QString obsidianVaultPath;
-    QString obsidianArchiveDirectory = QStringLiteral("Pinloom Clips");
     QString dataDirectory;
-    QString defaultLibraryRootPath;
     int clipMaxTemporaryClips = 100;
     int clipMaxTextBytes = 256 * 1024;
     int clipTemporaryTtlSeconds = 24 * 60 * 60;

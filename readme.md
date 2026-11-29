@@ -1,6 +1,12 @@
 # Pinloom
 
-Current version: `0.4.18`; database Schema: `16`.
+Pinloom 0.4.23 uses SQLite schema 17.
+
+Add any local file to Anchor Library to save tags, aliases and named whole-file
+anchors. Upgrading retires registered roots and preserves existing file and
+anchor records. Saved Clips can be edited in Pinloom and use local SQLite
+storage, with a retryable import of legacy Obsidian notes. The paired reader
+supports interactive PDF nodes in DeskGrid through `deskgrid.pinloom/v1`.
 
 Release 0.4.18 supplies bounded PDF selection previews to ZeroSlack, including a packaged MuPDF renderer, cache validation, cancellation and exact native-reader reopening. The paired SumatraPDF remains 3.6.1-pinloom.2; generic Clip and Hyper+S are unchanged.
 
@@ -70,9 +76,7 @@ Non-mainline for v1:
 - Expanding web, feed, browser-history, bookmark, archive, or generic reader
   surfaces as product headline features.
 
-Pinloom does not crawl the whole disk or eagerly index every file under a root.
-Registered roots provide an explicit browsing boundary for user-authored file
-metadata; relationship-graph storage remains outside the runtime.
+Pinloom stores metadata for files you select anywhere on disk.
 
 ## Priority Executors
 
@@ -165,19 +169,15 @@ The mismatch is intentional technical debt for the reset:
   clipboard MVP with SQLite persistence, tray menu, unified `Shift+Space`
   launcher access through ordinary Command Window search plus explicit
   `clip;search` search/insert and `clip;new` save commands, opt-in system clipboard text
-  capture, temporary history insertion, row timestamps, and explicit Save Clip
-  metadata. An optional Obsidian Vault can hold Saved Clips as one Markdown
-  note per Clip; Markdown becomes the content source while SQLite remains the
-  local search and usage cache.
-- Saved Clip action, storage backend, source application, source window, and
+  capture, temporary history insertion, row timestamps, and local Saved Clips.
+  The Clip Library stores the body and metadata in the library's SQLite database.
+- Saved Clip action, source application, source window, and
   source URI are persisted independently. The `wb` tag selects the explicit
   Open URL action when metadata is saved; execution no longer infers behavior
   from tags at read time.
-- Pinloom Inbox accepts local files and folders. A file can remain at its
-  original path or be copied into Pinloom-managed storage; a folder can be
-  tagged as one item or registered as a browsable root. Each item supports
-  name, aliases, tags, pinned state, search, and default-app launch. Re-saving
-  the same stored path updates the existing item instead of creating a duplicate.
+- Add any local file by path, including files without an extension. A file can
+  have aliases, tags and multiple named whole-file anchors. Files normally
+  stay in place. Folders can also be tagged or given aliases as a single item.
 - The Command Window is the default global `Shift+Space` entry. It restores a
   compact command/search window and focuses one input.
 
@@ -259,8 +259,7 @@ The former `Ctrl+Alt+Shift+backtick` carrier remains supported for compatibility
 - With a non-empty text selection exposed through Windows UI Automation or a
   standard Edit/RichEdit control, `F24+S` opens a Save Clip dialog with the
   first non-empty line as the default name. Confirming writes the selected text,
-  chosen name, and tags to the Clip index and, when configured, the Obsidian
-  archive. Without an Obsidian Vault the Saved Clip remains local. It
+  chosen name, and tags to the local SQLite library. Selection capture
   does not send `Ctrl+C` or read the clipboard. Without a readable selection,
   the save is rejected instead of switching actions. Click the Tags field to
   filter and select existing Clip tags; enter a new value and press `+` to
@@ -270,7 +269,7 @@ The former `Ctrl+Alt+Shift+backtick` carrier remains supported for compatibility
   names or aliases. A qualified query such as `wb;reference` requires the exact
   `wb` tag and then matches `reference` against the name or aliases. `wb;`
   lists every Clip carrying that tag. Choosing an ordinary Clip restores the
-  original foreground control and inserts the latest Obsidian note body there.
+  original foreground control and inserts the current text from SQLite.
   Choosing a `wb` Clip opens its single HTTP/HTTPS URL in the system default
   browser instead of inserting text.
 - Pinloom consumes the `S` and `V` triggers while leaving the `F24` carrier key
@@ -295,25 +294,17 @@ recent temporary clipboard item and save it as a named Saved Clip with tags,
 aliases, and pinned state. The tray `Show Clipboard` action routes back to this
 same direct Clip Picker. Use `clip;library` to open the separate Clip
 Library, with Saved Clips, bounded clipboard history, Trash, full-content
-preview, action/backend/provenance display, metadata editing,
-deletion/restoration, permanent index removal, and Obsidian source-note access.
-Its search field uses the same plain `name-or-alias` and `tag;name-or-alias`
-rules as `F24+V`. The Alias column is editable on double-click. Clicking the Tag
+preview, editing, restore, and permanent removal. Choose `Edit Clip` to change
+the text, name, aliases, tags, or pinned state. Save updates the preview and
+body-search results. Cancel discards the dialog edits. The Alias column is
+editable on double-click. Clicking the Tag
 column opens the existing-tag filter and new-tag creator; edited cells remain
 yellow until `Ctrl+S`, then green for the lifetime of the Library window.
-When an Obsidian Vault is configured in Settings, `clip;new` atomically
-writes the Saved Clip to the configured relative archive directory. External
-Markdown edits and renames are synchronized by stable `pinloom_id`; insertion
-reloads the latest note body before pasting. In ordinary unified search, press
-Right Arrow on an Obsidian-backed Clip and choose `Open source note` to open it
-in Obsidian. Generated note filenames use the Clip name only (`Name.md`); name
-and alias identifiers are unique across Saved Clips and Clip Trash, compared
-case-insensitively. The stable ID remains in YAML frontmatter and is not
-displayed in the Obsidian note title.
-Deleting an Obsidian-backed Clip writes `pinloom_state: "deleted"` before
-moving the SQLite row to Trash. Restoring writes `saved`. Permanent removal
-keeps the Markdown file, marks it `forgotten`, and removes only Pinloom's local
-index row, so a later vault scan cannot recreate the Clip.
+On upgrade, Pinloom reads the old configured Markdown archive once and
+matches managed notes by `pinloom_id`. Both the GUI and CLI use the same
+local database. If the archive is unavailable, cached Clips remain usable.
+The next start retries missing notes and preserves intervening local edits,
+permanent removals, and usage history. The original notes stay in place.
 
 Type `anchor` or an ordered abbreviation such as `an` to see anchor commands. Use
 `anchor;library` to open the Anchor Library, which lists every file
@@ -394,11 +385,7 @@ copies the current data into an empty destination, or adopts a non-empty
 directory that already contains both `pinloom.sqlite3` and
 `pinloom_clip.sqlite3` without overwriting either database. The previous
 directory is retained, nested paths and unrelated non-empty destinations are
-rejected. The data directory is local application state, not a synchronization protocol: two running
-computers must not open copies managed by a live file-sync service. For
-multi-computer Saved Clips, synchronize the configured Obsidian Markdown vault
-and let each computer keep its own local SQLite index. Anchor replication is
-not implemented.
+rejected. Each running installation needs its own local SQLite library.
 
 Opening a native PDF anchor restores the stored rectangle or exact text range
 in the paired SumatraPDF reader and requires its explicit positioning receipt.
@@ -425,28 +412,19 @@ generic Clip capture and `F24+S` keep their existing behavior.
 
 `anchor;new` dispatches to the remembered Word, Visio, or Excel window: Word uses
 bookmarks, Visio uses a shape UniqueID, and Excel uses an exact defined name or
-absolute worksheet range. For PDF documents it directs capture to the paired reader.
+absolute worksheet range. PDF documents use the paired reader for capture.
+For other applications, the command lets you choose a file and name a whole-file anchor.
 Any required document mutation is shown in the shared confirmation dialog and
 is performed only after explicit authorization.
 
-Type `i` to see Inbox commands. Dropping a local file or folder on the Command
-Window immediately opens its metadata dialog. For a file, choose whether it
-stays at its original path or is copied into Pinloom-managed storage. For a
-folder, choose whether to tag only that folder or register it as a root. Use
-`inbox;new` for a pending item or the selection from
-the Explorer window that was in front before `Shift+Space` opened Pinloom. Type
-`inbox;search <query>` to search Inbox items.
-Dropping plain text opens the Saved Clip metadata dialog instead.
-
-Use `root;library` (or `r;l`) to open Root Library. It lists all registered
-roots and lazily browses their files and folders without eager recursive
-indexing; selecting an item allows its name, aliases, and file tags to be saved.
-Choose the default root directory in Pinloom Settings; no drive letter is
-assumed. On profiles without an explicit setting, an application data directory
-named `_PinloomData` causes its parent directory to be inferred once as the
-default root. `_PinloomData` and everything below it are excluded from Root
-Library browsing. Changing the default keeps the previous directory as an
-ordinary root, while the current default root cannot be removed.
+In Anchor Library, choose **Add files…**, select files, and enter aliases, tags
+or a **File anchor name** for each one. You can also drop files onto the Command
+Window or run `inbox;new` with an Explorer selection. With no selection, the
+command opens a file picker. Use the default storage option to keep files in
+place. Saving the same path again adds metadata to its existing record.
+Search by alias, tag, or anchor name. Activating a whole-file anchor opens the
+file with its Windows association. PDF and Office anchors can locate a specific
+position through their existing capture tools. Dropping plain text saves a Clip.
 
 Clip rows show when each item was captured. The resident Clip command view
 shows temporary history alongside Saved Clips; once a temporary item is saved,
@@ -463,13 +441,9 @@ surface contains the app blacklist, sensitive-text
 markers, maximum text size, temporary history limit, and history TTL so Clip
 history is not an unbounded default store. New profiles exclude common password
 manager processes by default, and clipboard events resolve the current
-foreground process before applying that blacklist. Obsidian integration uses direct
-UTF-8 Markdown file access and the `obsidian://` URI; it does not require a
-community plugin. The managed frontmatter fields are `pinloom_id`,
-`pinloom_type`, `pinloom_version`, `pinloom_state`, `name`, `aliases`, `tags`,
-`action_type`, `pinned`, `source_app`, `source_window_title`, `source_uri`,
-`created`, and `updated`; the text after frontmatter is the exact insertion
-payload. Saved Clip name and alias identity is enforced by SQLite, while
+foreground process before applying that blacklist. SQLite stores each Saved
+Clip's exact text, action, source metadata, and timestamps. Saved Clip name
+and alias identity is enforced by SQLite, while
 `clip_identities`, `clip_tags`, and FTS5 indexes provide bounded candidate
 queries for the Clip Picker.
 

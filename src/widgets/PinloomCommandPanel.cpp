@@ -184,7 +184,6 @@ PinloomCommandTheme themeForNamespace(CommandNamespace commandNamespace)
         return PinloomCommandTheme::Inbox;
     case CommandNamespace::None:
     case CommandNamespace::Library:
-    case CommandNamespace::Root:
     case CommandNamespace::Application:
         return PinloomCommandTheme::Neutral;
     }
@@ -782,7 +781,7 @@ QIcon commandRowIcon(const QString &key, const QColor &color)
     else if (key == QLatin1String("pin") || key == QLatin1String("unpin")) glyph = 0xf08d;
     else if (key == QLatin1String("remove")) glyph = 0xf2ed;
     else if (key == QLatin1String("restore")) glyph = 0xf2ea;
-    else if (key == QLatin1String("primary") || key == QLatin1String("open_source")) glyph = 0xf08e;
+    else if (key == QLatin1String("primary")) glyph = 0xf08e;
     return ElaIcon::getInstance()->getElaIcon(static_cast<ElaIconType::IconName>(glyph), 36, 40, 40, color);
 #else
     Q_UNUSED(color)
@@ -1079,10 +1078,6 @@ void PinloomCommandPanel::configureOwnedCommandDispatcher()
                       options_.anchorLibraryHandler,
                       tr("Opened Anchor Library"),
                       tr("Unable to open Anchor Library"));
-    addBooleanHandler(CommandAction::RootLibrary,
-                      options_.libraryRootHandler,
-                      tr("Opened Root Library"),
-                      tr("Unable to open Root Library"));
 }
 
 PinloomCommandPanel::PinloomCommandPanel(QWidget *parent)
@@ -1186,7 +1181,7 @@ PinloomCommandPanel::PinloomCommandPanel(PinloomCommandPanelOptions options, QWi
     const QList<QPair<QString, QString>> destinations = {
         {tr("All items"), QString()}, {tr("Anchor"), QStringLiteral("anchor ")},
         {tr("Clip"), QStringLiteral("clip ")}, {tr("Inbox"), QStringLiteral("inbox ")},
-        {tr("Library"), QStringLiteral("library ")}, {tr("Roots"), QStringLiteral("root ")}};
+        {tr("Library"), QStringLiteral("library ")}};
     for (const auto &destination : destinations) {
         auto *action = navigationMenu->addAction(destination.first);
         connect(action, &QAction::triggered, this, [this, destination] {
@@ -1665,7 +1660,7 @@ void PinloomCommandPanel::refreshResults()
                && options_.unifiedEntrySearchHandler) {
         QList<PinloomEntry> inboxEntries;
         for (const PinloomEntry &entry : options_.unifiedEntrySearchHandler(command.query)) {
-            if (entry.type == PinloomEntryType::Inbox || isInboxResourceId(entry.resourceId)) {
+            if (entry.type == PinloomEntryType::Inbox || entry.belongsToInbox) {
                 inboxEntries.append(entry);
             }
         }
@@ -1751,18 +1746,6 @@ void PinloomCommandPanel::refreshResults()
                             definition.title,
                             definition.verb,
                             definition.detail);
-    } else if (command.commandNamespace == CommandNamespace::Root
-               && command.action == CommandAction::None) {
-        appendNamespaceCommands(CommandNamespace::Root);
-    } else if (command.commandNamespace == CommandNamespace::Root
-               && command.action == CommandAction::RootLibrary) {
-        const PinloomCommandDefinition definition =
-            PinloomCommandRegistry::definition(command.action).value();
-        appendCommandResult(CommandRowAction::RegisteredCommand,
-                            definition.canonical,
-                            definition.title,
-                            definition.verb,
-                            definition.detail);
     } else if (command.commandNamespace == CommandNamespace::Application
                && command.action != CommandAction::None) {
         const PinloomCommandDefinition definition =
@@ -1804,7 +1787,7 @@ void PinloomCommandPanel::refreshResults()
                          ? tr("Saved Clips: %n result(s)", nullptr, resultList_->count())
                          : tr("No Saved Clips match"));
     } else if (commandEdit_->text().trimmed().isEmpty()) {
-        updateStatus(tr("Type to search Anchor, Clip, Inbox, Root, or File; c/k/i/r for commands"));
+        updateStatus(tr("Type to search Anchor, Clip, Inbox, or File; c/k/i for commands"));
     } else if (command.commandNamespace == CommandNamespace::None) {
         if (!options_.unifiedEntrySearchHandler) {
             updateStatus(tr("Unified search is not configured"));
@@ -1855,10 +1838,6 @@ void PinloomCommandPanel::refreshResults()
                              ? tr("%n result(s)", nullptr, resultList_->count())
                              : tr("No Inbox results"));
         }
-    } else if (command.commandNamespace == CommandNamespace::Root) {
-        updateStatus(command.action == CommandAction::RootLibrary
-                         ? tr("Open Root Library")
-                         : tr("Root commands"));
     } else if (command.commandNamespace == CommandNamespace::Library
                && command.action == CommandAction::OpenSearch) {
         if (!options_.unifiedEntrySearchHandler) {
@@ -2405,8 +2384,6 @@ bool PinloomCommandPanel::dispatchCommand(CommandAction id)
         emit clipLibraryRequested();
     } else if (id == CommandAction::AnchorNew) {
         emit anchorCaptureRequested();
-    } else if (id == CommandAction::RootLibrary) {
-        emit libraryRootRequested();
     }
 
     if (!commandDispatcher_) {
@@ -2443,13 +2420,8 @@ bool PinloomCommandPanel::dispatchCommand(CommandAction id)
     return result.completed();
 }
 
-bool PinloomCommandPanel::saveInboxFromCommand()
+bool PinloomCommandPanel::saveInboxFromCommand(bool requireAnchor)
 {
-    if (!options_.inboxSaveHandler) {
-        updateStatus(tr("Inbox saving is not configured"));
-        return false;
-    }
-
     QStringList filePaths = pendingInboxFiles_;
     if (filePaths.isEmpty() && options_.inboxSelectionProvider) {
         QString selectionStatus;
@@ -2460,6 +2432,15 @@ bool PinloomCommandPanel::saveInboxFromCommand()
         }
     }
 
+    return saveFiles(filePaths, this, requireAnchor);
+}
+
+bool PinloomCommandPanel::saveFiles(QStringList filePaths, QWidget *parent, bool requireAnchor)
+{
+    if (!options_.inboxSaveHandler) {
+        updateStatus(tr("Inbox saving is not configured"));
+        return false;
+    }
     filePaths.removeDuplicates();
     if (filePaths.isEmpty()) {
         updateStatus(tr("No pending Inbox item; drop a file or folder, or select one in Explorer"));
@@ -2469,12 +2450,15 @@ bool PinloomCommandPanel::saveInboxFromCommand()
     QStringList savedResourceIds;
     QStringList savedNames;
     QString lastStatus;
-    bool registeredRoot = false;
     for (int i = 0; i < filePaths.size(); ++i) {
         const QString filePath = filePaths.at(i);
+        if (requireAnchor && !QFileInfo(filePath).isFile()) {
+            updateStatus(tr("Choose an existing file for the anchor"));
+            return false;
+        }
         std::optional<InboxFileSaveRequest> promptedRequest = options_.inboxSaveRequestProvider
-            ? options_.inboxSaveRequestProvider(this, filePath)
-            : promptInboxSaveRequest(filePath);
+            ? options_.inboxSaveRequestProvider(parent, filePath)
+            : promptInboxSaveRequest(parent, filePath, requireAnchor);
         if (!promptedRequest.has_value()) {
             updateStatus(tr("Inbox save canceled"));
             return false;
@@ -2487,8 +2471,9 @@ bool PinloomCommandPanel::saveInboxFromCommand()
         request.aliases = cleanedValues(request.aliases);
         request.tags = cleanedValues(request.tags, true);
 
-        if (request.name.trimmed().isEmpty()) {
-            request.name = defaultInboxFileName(request.filePath);
+        if (requireAnchor && request.anchorName.trimmed().isEmpty()) {
+            updateStatus(tr("Enter a name for the file anchor"));
+            return false;
         }
 
         const InboxFileSaveResult result = options_.inboxSaveHandler(request);
@@ -2501,30 +2486,21 @@ bool PinloomCommandPanel::saveInboxFromCommand()
         savedResourceIds.append(result.resourceId);
         savedNames.append(result.displayName);
         lastStatus = result.status.trimmed();
-        registeredRoot = registeredRoot || request.registerAsLibraryRoot;
+        pendingInboxFiles_.removeAll(filePath);
+        emit inboxSaved(result.resourceId);
     }
-
-    pendingInboxFiles_.clear();
 
     if (savedResourceIds.size() == 1) {
         const QString savedName = savedNames.first().trimmed();
-        setCommandText(registeredRoot
-                           ? QStringLiteral("root;library")
-                           : (savedName.isEmpty()
-                                  ? QStringLiteral("inbox;search")
-                                  : QStringLiteral("inbox;search %1").arg(savedName)));
+        setCommandText(QStringLiteral("inbox;search %1").arg(savedName).trimmed());
         updateStatus(lastStatus.isEmpty()
                          ? tr("Saved Inbox item \"%1\"").arg(savedName)
                          : lastStatus);
-        emit inboxSaved(savedResourceIds.first());
         return true;
     }
 
-    setCommandText(registeredRoot ? QStringLiteral("root;library") : QStringLiteral("inbox;search"));
+    setCommandText(QStringLiteral("inbox;search"));
     updateStatus(tr("Saved %n Inbox item(s)", nullptr, savedResourceIds.size()));
-    for (const QString &resourceId : savedResourceIds) {
-        emit inboxSaved(resourceId);
-    }
     return true;
 }
 
@@ -2567,11 +2543,13 @@ std::optional<PinloomClipSaveRequest> PinloomCommandPanel::promptClipSaveRequest
     return request;
 }
 
-std::optional<InboxFileSaveRequest> PinloomCommandPanel::promptInboxSaveRequest(const QString &filePath)
+std::optional<InboxFileSaveRequest> PinloomCommandPanel::promptInboxSaveRequest(QWidget *parent,
+                                                                              const QString &filePath,
+                                                                              bool requireAnchor)
 {
     const QFileInfo itemInfo(filePath);
     const bool folder = itemInfo.isDir();
-    Pinloom::Ui::Dialog dialog(this);
+    Pinloom::Ui::Dialog dialog(parent);
     dialog.setWindowTitle(folder ? tr("Add Folder") : tr("Save File"));
     dialog.setMinimumWidth(520);
     auto *form = new Pinloom::Ui::FormLayout(&dialog);
@@ -2579,7 +2557,8 @@ std::optional<InboxFileSaveRequest> PinloomCommandPanel::promptInboxSaveRequest(
     locationLabel->setObjectName(QStringLiteral("commandInboxSaveLocationLabel"));
     locationLabel->setWordWrap(true);
     locationLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    auto *nameEdit = Pinloom::Ui::lineEdit(defaultInboxFileName(filePath), &dialog);
+    auto *nameEdit = Pinloom::Ui::lineEdit(&dialog);
+    nameEdit->setPlaceholderText(defaultInboxFileName(filePath));
     nameEdit->setObjectName(QStringLiteral("commandInboxSaveNameEdit"));
     auto *aliasesEdit = Pinloom::Ui::lineEdit(&dialog);
     aliasesEdit->setObjectName(QStringLiteral("commandInboxSaveAliasesEdit"));
@@ -2592,12 +2571,14 @@ std::optional<InboxFileSaveRequest> PinloomCommandPanel::promptInboxSaveRequest(
             tagsEdit->setToolTip(tr("Existing tags: %1").arg(availableTags.join(QStringLiteral(", "))));
         }
     }
-    auto *modeCombo = Pinloom::Ui::comboBox(&dialog);
-    modeCombo->setObjectName(QStringLiteral("commandInboxSaveModeCombo"));
-    if (folder) {
-        modeCombo->addItem(tr("Tag this folder only"), false);
-        modeCombo->addItem(tr("Register as a root directory"), true);
-    } else {
+    QComboBox *modeCombo = nullptr;
+    QLineEdit *anchorEdit = nullptr;
+    if (!folder) {
+        anchorEdit = Pinloom::Ui::lineEdit(&dialog);
+        anchorEdit->setObjectName(QStringLiteral("commandFileAnchorNameEdit"));
+        if (requireAnchor) anchorEdit->setText(tr("%1 anchor").arg(itemInfo.fileName()));
+        modeCombo = Pinloom::Ui::comboBox(&dialog);
+        modeCombo->setObjectName(QStringLiteral("commandInboxSaveModeCombo"));
         modeCombo->addItem(tr("Keep in original location"), static_cast<int>(InboxFileArchiveMode::Link));
         modeCombo->addItem(tr("Copy into the Pinloom library"), static_cast<int>(InboxFileArchiveMode::Copy));
     }
@@ -2605,12 +2586,18 @@ std::optional<InboxFileSaveRequest> PinloomCommandPanel::promptInboxSaveRequest(
     pinnedCheck->setObjectName(QStringLiteral("commandInboxSavePinnedCheck"));
     auto *buttons = new Pinloom::Ui::DialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
     buttons->setObjectName(QStringLiteral("commandInboxSaveButtons"));
+    if (requireAnchor && anchorEdit) {
+        connect(anchorEdit, &QLineEdit::textChanged, buttons, [buttons](const QString &text) {
+            buttons->button(QDialogButtonBox::Ok)->setEnabled(!text.trimmed().isEmpty());
+        });
+    }
 
     form->addRow(tr("Location"), locationLabel);
     form->addRow(tr("Name"), nameEdit);
-    form->addRow(tr("Aliases"), aliasesEdit);
-    form->addRow(tr("Tags"), tagsEdit);
-    form->addRow(folder ? tr("Folder role") : tr("Storage"), modeCombo);
+    form->addRow(tr("Add aliases"), aliasesEdit);
+    form->addRow(tr("Add tags"), tagsEdit);
+    if (anchorEdit) form->addRow(requireAnchor ? tr("File anchor name") : tr("File anchor name (optional)"), anchorEdit);
+    if (modeCombo) form->addRow(tr("Storage"), modeCombo);
     form->addRow(QString(), pinnedCheck);
     form->addWidget(buttons);
 
@@ -2630,7 +2617,7 @@ std::optional<InboxFileSaveRequest> PinloomCommandPanel::promptInboxSaveRequest(
     request.mode = folder
         ? InboxFileArchiveMode::Link
         : static_cast<InboxFileArchiveMode>(modeCombo->currentData().toInt());
-    request.registerAsLibraryRoot = folder && modeCombo->currentData().toBool();
+    if (anchorEdit) request.anchorName = anchorEdit->text().trimmed();
     return request;
 }
 
@@ -2735,10 +2722,6 @@ PinloomEntry enrichedPinloomEntryForAction(const PinloomEntry &entry,
         enriched.location = clip->preview;
         enriched.targetSummary = clip->preview;
         enriched.usedAt = clip->usedAt;
-        enriched.metadata.insert(QStringLiteral("clipStorageBackend"),
-                                 clip->storageBackend == ClipStorageBackend::Obsidian
-                                     ? QStringLiteral("obsidian")
-                                     : QStringLiteral("local"));
     }
 
     if (resource.has_value()) {
@@ -2772,7 +2755,7 @@ PinloomEntry enrichedPinloomEntryForAction(const PinloomEntry &entry,
                 enriched.location = anchor.targetFile;
             }
         } else {
-            enriched.type = isInboxResourceId(resource->id) ? PinloomEntryType::Inbox : PinloomEntryType::FileResource;
+            enriched.type = isInboxResource(*resource) ? PinloomEntryType::Inbox : PinloomEntryType::FileResource;
             enriched.id = QStringLiteral("resource:%1").arg(resource->id);
             enriched.name = resource->title.trimmed().isEmpty()
                 ? QFileInfo(resource->location).fileName()
@@ -2841,13 +2824,6 @@ QList<PinloomCommandResultAction> defaultActionsForPinloomEntry(const PinloomEnt
               QStringLiteral("%1 %2").arg(commandTargetVerb(target), entry.name),
               !deleted,
               restoreFirstReason);
-    if (entry.type == PinloomEntryType::SavedClip
-        && entry.metadata.value(QStringLiteral("clipStorageBackend")).toString()
-               == QLatin1String("obsidian")) {
-        addAction(QStringLiteral("open_source"),
-                  QStringLiteral("Source note"),
-                  QStringLiteral("Open this Saved Clip in Obsidian"));
-    }
     addAction(QStringLiteral("rename"),
               QStringLiteral("Rename"),
               QStringLiteral("Rename this Pinloom entry"),

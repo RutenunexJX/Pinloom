@@ -3,7 +3,7 @@
 #include "pinloom/clip/ClipHotkeyService.h"
 #include "pinloom/clip/HyperHotkeyService.h"
 #include "pinloom/clip/ClipInsertionService.h"
-#include "pinloom/clip/ObsidianClipStore.h"
+#include <QSettings>
 #include "pinloom/clip/PersistentClipService.h"
 #include "pinloom/clip/ClipRepository.h"
 #include "pinloom/clip/ClipSearch.h"
@@ -289,7 +289,7 @@ QString saveInMemoryClip(InMemoryClipRepository &repository,
 bool writeClipTestFile(const QString &path, const QByteArray &content)
 {
     QFile file(path);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         return false;
     }
 
@@ -299,7 +299,7 @@ bool writeClipTestFile(const QString &path, const QByteArray &content)
 QByteArray readClipTestFile(const QString &path)
 {
     QFile file(path);
-    if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
+    if (!file.open(QIODevice::ReadOnly)) {
         return {};
     }
 
@@ -388,17 +388,8 @@ private slots:
     void clipSearchEmptyQueryReturnsPinnedThenRecentSavedClips();
     void savedClipContentCaptureIsIgnoredAsDuplicate();
     void sqliteSearchesSavedClipAfterRepositoryRestart();
-    void obsidianStoreRoundTripsManagedMarkdown();
-    void obsidianSyncImportsExternalEditsAndTracksRename();
-    void obsidianSyncSoftDeletesMissingNotes();
-    void obsidianStateAndForgetTombstoneRoundTrip();
-    void persistentClipServiceCoordinatesRepositoryAndObsidian();
-    void persistentClipServiceRollsBackObsidianWhenIndexMutationFails();
+    void legacyNotesUpgradeOfflineAndRetry();
     void persistentClipServiceRejectsStaleEdits();
-    void permanentRemovalRollbackPreservesFileRevision_data();
-    void permanentRemovalRollbackPreservesFileRevision();
-    void obsidianWatcherSynchronizesNewNotes();
-    void obsidianRealVaultRoundTrip();
     void clipboardServiceCapturesTextIntoRepository();
     void clipboardServiceUsesDynamicForegroundSource();
     void clipboardServicePauseAndResumeCapture();
@@ -828,14 +819,12 @@ void ClipTest::sqliteMigratesLegacyPersistentClipSchema()
     const std::optional<Clip> migrated = repository.findClip(QStringLiteral("legacy-web"));
     QVERIFY(migrated.has_value());
     QCOMPARE(migrated->actionType, ClipActionType::OpenWebUrl);
-    QCOMPARE(migrated->storageBackend, ClipStorageBackend::Obsidian);
     QVERIFY(migrated->sourceApp.isEmpty());
 
     Clip sameContent = migrated.value();
     sameContent.id = QStringLiteral("same-content-second-identity");
     sameContent.name = QStringLiteral("Second identity");
     sameContent.aliases = {QStringLiteral("second alias")};
-    sameContent.storageBackend = ClipStorageBackend::Local;
     QVERIFY2(repository.upsertPersistentClip(sameContent), qPrintable(repository.lastError()));
     QCOMPARE(repository.savedClips().size(), 2);
     QCOMPARE(repository.findClip(sameContent.id)->contentHash, hash);
@@ -1880,380 +1869,154 @@ void ClipTest::sqliteSearchesSavedClipAfterRepositoryRestart()
     QCOMPARE(results.first().matchedField, QStringLiteral("text"));
 }
 
-
-
-
-
-
-void ClipTest::obsidianStoreRoundTripsManagedMarkdown()
+void ClipTest::legacyNotesUpgradeOfflineAndRetry()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
-    QVERIFY(QDir(dir.path()).mkpath(QStringLiteral(".obsidian")));
-
-    InMemoryClipRepository repository;
-    const QDateTime createdAt = QDateTime::fromString(QStringLiteral("2026-07-10T08:00:00Z"), Qt::ISODate);
-    const QDateTime savedAt = createdAt.addSecs(60);
-    const QString clipId = saveInMemoryClip(repository,
-                                            QStringLiteral("alpha\nbeta\n\nmarkdown **body**"),
-                                            QStringLiteral("Reusable: snippet / example"),
-                                            {QStringLiteral("alpha alias"), QStringLiteral("quoted \"alias\"")},
-                                            {QStringLiteral("engineering"), QStringLiteral("reference")},
-                                            true,
-                                            createdAt,
-                                            savedAt);
-    QVERIFY(!clipId.isEmpty());
-    const std::optional<Clip> clip = repository.findClip(clipId);
-    QVERIFY(clip.has_value());
-
-    ObsidianClipStoreConfig config;
-    config.vaultPath = dir.path();
-    config.archiveDirectory = QStringLiteral("Pinloom Clips");
-    ObsidianClipStore store(config);
-    const ObsidianClipWriteResult written = store.writeClip(clip.value());
-    QVERIFY2(written.succeeded(), qPrintable(written.error));
-    QVERIFY(QFileInfo::exists(written.filePath));
-    QVERIFY(written.relativePath.startsWith(QStringLiteral("Pinloom Clips/")));
-    QCOMPARE(QFileInfo(written.filePath).fileName(),
-             QStringLiteral("Reusable_ snippet _ example.md"));
-    QVERIFY(!QFileInfo(written.filePath).fileName().contains(clipId));
-
-    const QByteArray markdown = readClipTestFile(written.filePath);
-    QVERIFY(markdown.startsWith("---\npinloom_id:"));
-    QVERIFY(markdown.contains("pinloom_type: \"clip\""));
-    QVERIFY(markdown.contains("aliases: ["));
-    QVERIFY(markdown.endsWith("alpha\nbeta\n\nmarkdown **body**"));
-
-    QString error;
-    const std::optional<ObsidianClipDocument> loaded = store.readClipFile(written.filePath, &error);
-    QVERIFY2(loaded.has_value(), qPrintable(error));
-    QCOMPARE(loaded->clip.id, clipId);
-    QCOMPARE(loaded->clip.text, clip->text);
-    QCOMPARE(loaded->clip.name, clip->name);
-    QCOMPARE(loaded->clip.aliases, clip->aliases);
-    QCOMPARE(loaded->clip.tags, clip->tags);
-    QCOMPARE(loaded->clip.pinned, clip->pinned);
-    QCOMPARE(loaded->clip.storageBackend, ClipStorageBackend::Obsidian);
-    QCOMPARE(loaded->clip.sourceApp, clip->sourceApp);
-
-    const QUrl openUrl = store.openUrlForClip(clipId, &error);
-    QVERIFY2(openUrl.isValid(), qPrintable(error));
-    QCOMPARE(openUrl.scheme(), QStringLiteral("obsidian"));
-    QCOMPARE(openUrl.host(), QStringLiteral("open"));
-    QVERIFY(openUrl.toString().contains(QStringLiteral("path=")));
-
-    const QString legacyPath = QDir(QFileInfo(written.filePath).absolutePath())
-                                   .filePath(QStringLiteral("Reusable_ snippet _ example--%1.md")
-                                                 .arg(clipId));
-    QVERIFY(QFile::rename(written.filePath, legacyPath));
-    const ObsidianClipWriteResult migrated = store.writeClip(clip.value());
-    QVERIFY2(migrated.succeeded(), qPrintable(migrated.error));
-    QCOMPARE(QFileInfo(migrated.filePath).fileName(),
-             QStringLiteral("Reusable_ snippet _ example.md"));
-    QVERIFY(!QFileInfo::exists(legacyPath));
-
-    const QString duplicateNameId = saveInMemoryClip(repository,
-                                                      QStringLiteral("different body"),
-                                                      clip->name,
-                                                      {},
-                                                      {},
-                                                      false,
-                                                      savedAt.addSecs(1),
-                                                      savedAt.addSecs(2));
-    QVERIFY(duplicateNameId.isEmpty());
-}
-
-void ClipTest::obsidianSyncImportsExternalEditsAndTracksRename()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    QVERIFY(QDir(dir.path()).mkpath(QStringLiteral(".obsidian")));
-
-    InMemoryClipRepository source;
-    const QString clipId = saveInMemoryClip(source,
-                                            QStringLiteral("original body"),
-                                            QStringLiteral("External edit"),
-                                            {QStringLiteral("external")},
-                                            {QStringLiteral("obsidian")},
-                                            false,
-                                            QDateTime::currentDateTimeUtc().addSecs(-60),
-                                            QDateTime::currentDateTimeUtc().addSecs(-30));
-    const std::optional<Clip> sourceClip = source.findClip(clipId);
-    QVERIFY(sourceClip.has_value());
-
-    ObsidianClipStoreConfig config;
-    config.vaultPath = dir.path();
-    ObsidianClipStore store(config);
-    const ObsidianClipWriteResult written = store.writeClip(sourceClip.value());
-    QVERIFY2(written.succeeded(), qPrintable(written.error));
-
-    InMemoryClipRepository index;
-    const ObsidianClipSyncResult initialSync = store.synchronize(index);
-    QVERIFY2(initialSync.succeeded(), qPrintable(initialSync.fatalError));
-    QCOMPARE(initialSync.imported, 1);
-    QCOMPARE(index.findClip(clipId)->text, QStringLiteral("original body"));
-
-    const QString renamedPath = QDir(QFileInfo(written.filePath).absolutePath())
-                                    .filePath(QStringLiteral("renamed-by-obsidian.md"));
-    QVERIFY(QFile::rename(written.filePath, renamedPath));
-    QByteArray markdown = readClipTestFile(renamedPath);
-    const int closingMarker = markdown.indexOf("---\n", 4);
-    QVERIFY(closingMarker >= 0);
-    markdown = markdown.left(closingMarker + 4) + QByteArrayLiteral("edited in Obsidian");
-    QVERIFY(writeClipTestFile(renamedPath, markdown));
-
-    const ObsidianClipSyncResult editedSync = store.synchronize(index);
-    QVERIFY2(editedSync.succeeded(), qPrintable(editedSync.fatalError));
-    QCOMPARE(editedSync.updated, 1);
-    const std::optional<Clip> synchronized = index.findClip(clipId);
-    QVERIFY(synchronized.has_value());
-    QCOMPARE(synchronized->text, QStringLiteral("edited in Obsidian"));
-    QCOMPARE(synchronized->storageBackend, ClipStorageBackend::Obsidian);
-    QCOMPARE(synchronized->sourceApp, sourceClip->sourceApp);
-
-    QString error;
-    const std::optional<ObsidianClipDocument> renamed = store.findClip(clipId, &error);
-    QVERIFY2(renamed.has_value(), qPrintable(error));
-    QCOMPARE(QFileInfo(renamed->filePath).fileName(), QStringLiteral("renamed-by-obsidian.md"));
-}
-
-void ClipTest::obsidianSyncSoftDeletesMissingNotes()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-
-    InMemoryClipRepository source;
-    const QString clipId = saveInMemoryClip(source,
-                                            QStringLiteral("delete source note"),
-                                            QStringLiteral("Delete source"),
-                                            {},
-                                            {},
-                                            false,
-                                            QDateTime::currentDateTimeUtc().addSecs(-30),
-                                            QDateTime::currentDateTimeUtc().addSecs(-20));
-    QVERIFY(!clipId.isEmpty());
-
-    ObsidianClipStoreConfig config;
-    config.vaultPath = dir.path();
-    ObsidianClipStore store(config);
-    const ObsidianClipWriteResult written = store.writeClip(source.findClip(clipId).value());
-    QVERIFY2(written.succeeded(), qPrintable(written.error));
-
-    InMemoryClipRepository index;
-    QCOMPARE(store.synchronize(index).imported, 1);
-    QVERIFY(QFile::remove(written.filePath));
-
-    const ObsidianClipSyncResult deletedSync = store.synchronize(index);
-    QVERIFY2(deletedSync.succeeded(), qPrintable(deletedSync.fatalError));
-    QCOMPARE(deletedSync.deleted, 1);
-    const std::optional<Clip> deleted = index.findClip(clipId);
-    QVERIFY(deleted.has_value());
-    QCOMPARE(deleted->state, ClipState::Deleted);
-}
-
-void ClipTest::obsidianStateAndForgetTombstoneRoundTrip()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    QVERIFY(QDir(dir.path()).mkpath(QStringLiteral(".obsidian")));
-
-    ObsidianClipStoreConfig config;
-    config.vaultPath = dir.path();
-    config.archiveDirectory = QStringLiteral("Pinloom Clips");
-    ObsidianClipStore store(config);
-
-    Clip clip;
-    clip.id = QStringLiteral("stateful-clip");
-    clip.state = ClipState::Saved;
-    clip.text = QStringLiteral("https://example.com/stateful");
-    clip.name = QStringLiteral("Stateful web clip");
-    clip.aliases = {QStringLiteral("stateful alias")};
-    clip.tags = {QStringLiteral("wb"), QStringLiteral("reference")};
-    clip.actionType = ClipActionType::OpenWebUrl;
-    clip.storageBackend = ClipStorageBackend::Obsidian;
-    clip.sourceApp = QStringLiteral("notepad++.exe");
-    clip.sourceWindowTitle = QStringLiteral("Source document");
-    clip.sourceUri = QStringLiteral("file:///E:/notes/source.txt");
-    clip.createdAt = QDateTime::fromString(QStringLiteral("2026-07-20T10:00:00Z"), Qt::ISODate);
-    clip.updatedAt = clip.createdAt.addSecs(1);
-
-    const ObsidianClipWriteResult saved = store.writeClip(clip);
-    QVERIFY2(saved.succeeded(), qPrintable(saved.error));
-    QString error;
-    std::optional<ObsidianClipDocument> document = store.readClipFile(saved.filePath, &error);
-    QVERIFY2(document.has_value(), qPrintable(error));
-    QVERIFY(document->stateExplicit);
-    QVERIFY(!document->forgotten);
-    QCOMPARE(document->clip.state, ClipState::Saved);
-    QCOMPARE(document->clip.actionType, ClipActionType::OpenWebUrl);
-    QCOMPARE(document->clip.storageBackend, ClipStorageBackend::Obsidian);
-    QCOMPARE(document->clip.sourceApp, clip.sourceApp);
-    QCOMPARE(document->clip.sourceWindowTitle, clip.sourceWindowTitle);
-    QCOMPARE(document->clip.sourceUri, clip.sourceUri);
-
-    clip.state = ClipState::Deleted;
-    clip.updatedAt = clip.updatedAt.addSecs(1);
-    const ObsidianClipWriteResult deleted = store.writeClip(clip);
-    QVERIFY2(deleted.succeeded(), qPrintable(deleted.error));
-    document = store.readClipFile(deleted.filePath, &error);
-    QVERIFY2(document.has_value(), qPrintable(error));
-    QCOMPARE(document->clip.state, ClipState::Deleted);
-
-    QByteArray markdown = readClipTestFile(deleted.filePath);
-    const int closingMarker = markdown.indexOf("---\n", 4);
-    QVERIFY(closingMarker >= 0);
-    markdown = markdown.left(closingMarker + 4) + QByteArrayLiteral("edited while deleted");
-    QVERIFY(writeClipTestFile(deleted.filePath, markdown));
-
-    InMemoryClipRepository index;
-    QVERIFY(index.upsertPersistentClip(clip));
-    const ObsidianClipSyncResult editedSync = store.synchronize(index);
-    QVERIFY2(editedSync.succeeded(), qPrintable(editedSync.fatalError));
-    const std::optional<Clip> synchronized = index.findClip(clip.id);
-    QVERIFY(synchronized.has_value());
-    QCOMPARE(synchronized->state, ClipState::Deleted);
-    QCOMPARE(synchronized->text, QStringLiteral("edited while deleted"));
-
-    QVERIFY2(store.forgetClip(clip.id, &error), qPrintable(error));
-    QVERIFY(QFileInfo::exists(deleted.filePath));
-    document = store.readClipFile(deleted.filePath, &error);
-    QVERIFY2(document.has_value(), qPrintable(error));
-    QVERIFY(document->forgotten);
-    QVERIFY(readClipTestFile(deleted.filePath).contains("pinloom_state: \"forgotten\""));
-    QVERIFY(readClipTestFile(deleted.filePath).endsWith("edited while deleted"));
-
-    const ObsidianClipSyncResult forgottenSync = store.synchronize(index);
-    QVERIFY2(forgottenSync.succeeded(), qPrintable(forgottenSync.fatalError));
-    QVERIFY(!index.findClip(clip.id).has_value());
-}
-
-void ClipTest::persistentClipServiceCoordinatesRepositoryAndObsidian()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    QVERIFY(QDir(dir.path()).mkpath(QStringLiteral(".obsidian")));
-    ObsidianClipStoreConfig config;
-    config.vaultPath = dir.path();
-    ObsidianClipStore store(config);
-    InMemoryClipRepository repository;
-    PersistentClipService service(repository, store);
-
-    const ClipCaptureResult captured = repository.captureText(QStringLiteral("https://example.com/coordinated"));
-    QVERIFY(captured.captured());
-    Clip clip = captured.clip.value();
-    clip.name = QStringLiteral("Coordinated URL");
-    clip.tags = {QStringLiteral("wb"), QStringLiteral("reference")};
-    clip.sourceApp = QStringLiteral("editor.exe");
-    QString error;
-    QVERIFY2(service.saveClip(clip, &error), qPrintable(error));
-    std::optional<Clip> stored = service.findClip(clip.id);
-    QVERIFY(stored.has_value());
-    QCOMPARE(stored->state, ClipState::Saved);
-    QCOMPARE(stored->actionType, ClipActionType::OpenWebUrl);
-    QCOMPARE(stored->storageBackend, ClipStorageBackend::Obsidian);
-    QCOMPARE(stored->sourceApp, QStringLiteral("editor.exe"));
-
-    Clip edited = stored.value();
-    edited.tags = {QStringLiteral("reference")};
-    QVERIFY2(service.saveClip(edited, &error), qPrintable(error));
-    QCOMPARE(service.findClip(clip.id)->actionType, ClipActionType::OpenWebUrl);
-
-    QVERIFY2(service.changeState(clip.id, ClipState::Deleted, &error), qPrintable(error));
-    QCOMPARE(service.findClip(clip.id)->state, ClipState::Deleted);
-    const std::optional<ObsidianClipDocument> deletedNote = store.findClip(clip.id, &error);
-    QVERIFY2(deletedNote.has_value(), qPrintable(error));
-    QCOMPARE(deletedNote->clip.state, ClipState::Deleted);
-
-    QVERIFY2(service.changeState(clip.id, ClipState::Saved, &error), qPrintable(error));
-    QCOMPARE(service.findClip(clip.id)->state, ClipState::Saved);
-    QVERIFY2(service.changeState(clip.id, ClipState::Deleted, &error), qPrintable(error));
-    QVERIFY2(service.permanentlyRemove(clip.id, &error), qPrintable(error));
-    QVERIFY(!service.findClip(clip.id).has_value());
-    const std::optional<ObsidianClipDocument> forgotten = store.readClipFile(deletedNote->filePath, &error);
-    QVERIFY2(forgotten.has_value(), qPrintable(error));
-    QVERIFY(forgotten->forgotten);
-}
-
-void ClipTest::persistentClipServiceRollsBackObsidianWhenIndexMutationFails()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    QVERIFY(QDir(dir.path()).mkpath(QStringLiteral(".obsidian")));
-    ObsidianClipStoreConfig config;
-    config.vaultPath = dir.path();
-    ObsidianClipStore store(config);
-
-    QList<Clip> indexed;
-    QString repositoryError = QStringLiteral("forced index failure");
-    const auto findIndexed = [&indexed](const QString &clipId) -> std::optional<Clip> {
-        for (const Clip &clip : indexed) {
-            if (clip.id == clipId) return clip;
+    const QString databasePath = dir.filePath("clips.db");
+    const QString vault = dir.filePath("disconnected");
+    const QString archive = QDir(vault).filePath("custom/clips");
+    QSettings settings(dir.filePath("profile.ini"), QSettings::IniFormat);
+    settings.setValue("obsidian/vaultPath", vault);
+    settings.setValue("obsidian/archiveDirectory", "custom/clips");
+    const QDateTime old = QDateTime::fromString("2017-02-01T00:00:00.000Z", Qt::ISODateWithMs);
+    const QStringList ids{"updated", "local-edit", "purged", "trash", "forgotten", "missing", "cache-newer", "metadata-edit"};
+    {
+        SqliteClipRepository seed;
+        QVERIFY(seed.open(databasePath));
+        QVERIFY(seed.initialize());
+        for (const QString &id : ids) {
+            Clip clip;
+            clip.id = id;
+            clip.name = id;
+            clip.text = "Cached " + id;
+            clip.aliases = {"alias-" + id};
+            clip.tags = {"cached-tag"};
+            clip.state = id == "trash" || id == "purged" ? ClipState::Deleted : ClipState::Saved;
+            clip.pinned = true;
+            clip.actionType = ClipActionType::OpenWebUrl;
+            clip.sourceApp = "editor.exe";
+            clip.createdAt = old;
+            clip.updatedAt = id == "cache-newer" ? QDateTime::currentDateTimeUtc().addYears(2) : old;
+            clip.usedAt = old.addSecs(45);
+            QVERIFY2(seed.upsertPersistentClip(clip), qPrintable(seed.lastError()));
         }
-        return std::nullopt;
+    }
+    // Recreate the old schema boundary and the backend markers of an actual v4 library.
+    const QString connection = QUuid::createUuid().toString();
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
+        db.setDatabaseName(databasePath);
+        QVERIFY(db.open());
+        QSqlQuery query(db);
+        QVERIFY(query.exec("UPDATE clips SET storage_backend='obsidian'"));
+        QVERIFY(query.exec("DROP TABLE clip_legacy_changes"));
+        QVERIFY(query.exec("DROP TABLE clip_legacy_migration"));
+        QVERIFY(query.exec("DELETE FROM clip_schema_migrations WHERE version=5"));
+    }
+    QSqlDatabase::removeDatabase(connection);
+    {
+        SqliteClipRepository repo;
+        QVERIFY(repo.open(databasePath));
+        QVERIFY2(repo.initialize(), qPrintable(repo.lastError()));
+        QVERIFY(!repo.migrateLegacySavedClips(settings));
+        QCOMPARE(repo.clips().size(), ids.size());
+        QVERIFY(!QFileInfo::exists(vault));
+        PersistentClipService local(repo);
+        auto edited = *local.findClip("local-edit");
+        edited.text = "new local text\nsecond line";
+        QVERIFY(local.saveClip(edited));
+        auto metadata = *local.findClip("metadata-edit");
+        metadata.tags = {"local-tag"};
+        QVERIFY(local.saveClip(metadata));
+        QVERIFY(local.changeState(metadata.id, ClipState::Deleted));
+        QVERIFY(local.permanentlyRemove("purged"));
+        QVERIFY(repo.markClipUsed("updated", old.addDays(1)));
+    }
+    // Retry from the library's persisted source even if the old settings have disappeared.
+    settings.clear();
+    QVERIFY(QDir().mkpath(archive));
+    const QString updatedPath = QDir(archive).filePath("renamed-file.md");
+    const QByteArray updatedNote =
+        "---\npinloom_type: clip\npinloom_version: 2\npinloom_id: updated\nname: Fresh name\n"
+        "aliases:\n  - Exact Alias\ntags: [\"fresh\"]\npinned: false\naction_type: insert_text\n---\n"
+        "Remote first\nunique second line\n";
+    QVERIFY(writeClipTestFile(updatedPath, updatedNote));
+    const auto writeNote = [&](const QString &id, const QByteArray &fields, const QByteArray &body) {
+        return writeClipTestFile(QDir(archive).filePath(id + ".md"),
+                                 "---\npinloom_type: clip\npinloom_version: 1\npinloom_id: " + id.toUtf8()
+                                 + "\n" + fields + "---\n" + body);
     };
-    PersistentClipService service(
-        [&indexed]() { return indexed; },
-        findIndexed,
-        [](const Clip &) { return false; },
-        [](const QString &) { return false; },
-        [&repositoryError]() { return repositoryError; },
-        store);
-
-    Clip newClip;
-    newClip.id = QStringLiteral("rollback-new");
-    newClip.kind = ClipKind::Text;
-    newClip.state = ClipState::Temporary;
-    newClip.text = QStringLiteral("new body");
-    newClip.preview = newClip.text;
-    newClip.name = QStringLiteral("Rollback new");
-    newClip.createdAt = QDateTime::currentDateTimeUtc();
-    newClip.updatedAt = newClip.createdAt;
-    QString error;
-    QVERIFY(!service.saveClip(newClip, &error));
-    QCOMPARE(error, repositoryError);
-    QVERIFY(!store.findClip(newClip.id, &error).has_value());
-    QVERIFY(error.isEmpty());
-
-    Clip existing = newClip;
-    existing.id = QStringLiteral("rollback-existing");
-    existing.state = ClipState::Saved;
-    existing.text = QStringLiteral("original body");
-    existing.preview = existing.text;
-    existing.name = QStringLiteral("Rollback existing");
-    existing.storageBackend = ClipStorageBackend::Obsidian;
-    const ObsidianClipWriteResult originalWrite = store.writeClip(existing);
-    QVERIFY2(originalWrite.succeeded(), qPrintable(originalWrite.error));
-    indexed = {existing};
-
-    Clip changed = existing;
-    changed.text = QStringLiteral("changed body");
-    changed.preview = changed.text;
-    QVERIFY(!service.saveClip(changed, &error));
-    QCOMPARE(error, repositoryError);
-    const std::optional<ObsidianClipDocument> restored = store.findClip(existing.id, &error);
-    QVERIFY2(restored.has_value(), qPrintable(error));
-    QCOMPARE(restored->clip.text, existing.text);
-
-    existing.state = ClipState::Deleted;
-    indexed = {existing};
-    const ObsidianClipWriteResult deletedWrite = store.writeClip(existing);
-    QVERIFY2(deletedWrite.succeeded(), qPrintable(deletedWrite.error));
-    QVERIFY(!service.permanentlyRemove(existing.id, &error));
-    QCOMPARE(error, repositoryError);
-    const std::optional<ObsidianClipDocument> restoredDeleted =
-        store.findClip(existing.id, &error);
-    QVERIFY2(restoredDeleted.has_value(), qPrintable(error));
-    QCOMPARE(restoredDeleted->clip.state, ClipState::Deleted);
+    QVERIFY(writeNote("local-edit", "name: New archived name\n", "stale remote body"));
+    QVERIFY(writeNote("metadata-edit", "tags: [\"stale\"]\npinloom_state: saved\n", "new archive body"));
+    QVERIFY(writeNote("purged", {}, "must not reappear"));
+    QVERIFY(writeNote("forgotten", "pinloom_state: forgotten\n", {}));
+    QVERIFY(writeNote("forgotten-only", "pinloom_state: forgotten\n", {}));
+    QVERIFY(writeNote("trash", {}, "revised Trash body"));
+    QVERIFY(writeNote("remote-only", "pinloom_state: deleted\n", "remote Trash body"));
+    QVERIFY(writeNote("cache-newer", {}, "older note body"));
+    {
+        SqliteClipRepository retry;
+        QVERIFY(retry.open(databasePath));
+        QVERIFY(retry.initialize());
+        QVERIFY(!retry.migrateLegacySavedClips(settings));
+        QVERIFY2(retry.lastError().contains("1 cached Clip"), qPrintable(retry.lastError()));
+        const Clip updated = *retry.findClip("updated");
+        QCOMPARE(updated.text, QStringLiteral("Remote first\nunique second line\n"));
+        QCOMPARE(updated.name, QStringLiteral("Fresh name"));
+        QCOMPARE(updated.aliases, QStringList{"Exact Alias"});
+        QCOMPARE(updated.tags, QStringList{"fresh"});
+        QVERIFY(!updated.pinned);
+        QCOMPARE(updated.actionType, ClipActionType::InsertText);
+        QCOMPARE(updated.createdAt, old);
+        QCOMPARE(updated.usedAt, old.addDays(1));
+        QCOMPARE(updated.sourceApp, QStringLiteral("editor.exe"));
+        QCOMPARE(retry.findClip("cache-newer")->text, QStringLiteral("Cached cache-newer"));
+        QCOMPARE(retry.findClip("local-edit")->text, QStringLiteral("new local text\nsecond line"));
+        QCOMPARE(retry.findClip("local-edit")->name, QStringLiteral("New archived name"));
+        QCOMPARE(retry.findClip("metadata-edit")->text, QStringLiteral("new archive body"));
+        QCOMPARE(retry.findClip("metadata-edit")->tags, QStringList{"local-tag"});
+        QCOMPARE(retry.findClip("metadata-edit")->state, ClipState::Deleted);
+        QCOMPARE(retry.findClip("missing")->state, ClipState::Saved);
+        const Clip trash = *retry.findClip("trash");
+        QCOMPARE(trash.state, ClipState::Deleted);
+        QCOMPARE(trash.text, QStringLiteral("revised Trash body"));
+        QCOMPARE(trash.aliases, QStringList{"alias-trash"});
+        QCOMPARE(trash.tags, QStringList{"cached-tag"});
+        QVERIFY(trash.pinned);
+        QCOMPARE(trash.actionType, ClipActionType::OpenWebUrl);
+        QCOMPARE(retry.findClip("remote-only")->state, ClipState::Deleted);
+        QVERIFY(!retry.findClip("purged") && !retry.findClip("forgotten") && !retry.findClip("forgotten-only"));
+        QCOMPARE(readClipTestFile(updatedPath), updatedNote);
+        const auto hits = ClipSearchService(retry).search("unique second line");
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits.first().clipId, updated.id);
+        QCOMPARE(retry.clips().size(), 7);
+    }
+    QVERIFY(writeNote("missing", {}, "delayed note body"));
+    {
+        SqliteClipRepository retry;
+        QVERIFY(retry.open(databasePath));
+        QVERIFY(retry.initialize());
+        QVERIFY2(retry.migrateLegacySavedClips(settings), qPrintable(retry.lastError()));
+        QCOMPARE(retry.findClip("missing")->text, QStringLiteral("delayed note body"));
+    }
+    QVERIFY(writeNote("post-migration", {}, "never imported"));
+    SqliteClipRepository restarted;
+    QVERIFY(restarted.open(databasePath));
+    QVERIFY(restarted.initialize());
+    QVERIFY(restarted.migrateLegacySavedClips(settings));
+    QCOMPARE(restarted.clips().size(), 7);
+    QVERIFY(!restarted.findClip("post-migration"));
+    QCOMPARE(readClipTestFile(updatedPath), updatedNote);
 }
-
 void ClipTest::persistentClipServiceRejectsStaleEdits()
 {
     QTemporaryDir dir;
     SqliteClipRepository repository;
     QVERIFY(repository.open(dir.filePath("clips.db")));
     QVERIFY(repository.initialize());
-    ObsidianClipStore store;
-    PersistentClipService service(repository, store);
+    PersistentClipService service(repository);
     const auto captured = repository.captureText("stale edit body");
     QVERIFY(captured.captured());
     Clip pending = *captured.clip;
@@ -2276,172 +2039,6 @@ void ClipTest::persistentClipServiceRejectsStaleEdits()
     QVERIFY(!service.saveClip(pending, &error));
     QVERIFY(error.contains("no longer exists"));
     QVERIFY(!service.findClip(pending.id));
-}
-
-void ClipTest::permanentRemovalRollbackPreservesFileRevision_data()
-{
-    QTest::addColumn<int>("concurrentChange");
-    QTest::newRow("restore-and-retry") << 0;
-    QTest::newRow("concurrent-edit") << 1;
-    QTest::newRow("concurrent-remove") << 2;
-}
-
-void ClipTest::permanentRemovalRollbackPreservesFileRevision()
-{
-    QFETCH(int, concurrentChange);
-    QTemporaryDir dir;
-    const QString dbPath = dir.filePath("clips.db");
-    SqliteClipRepository repository;
-    QVERIFY(repository.open(dbPath));
-    QVERIFY(repository.initialize());
-    ObsidianClipStore store({dir.path()});
-    PersistentClipService initial(repository, store);
-    const auto capture = repository.captureText("original body\ncustom contents");
-    QVERIFY(capture.captured());
-    Clip clip = *capture.clip;
-    clip.name = "Removal rollback";
-    QString error;
-    QVERIFY(initial.saveClip(clip, &error));
-    QVERIFY(initial.changeState(clip.id, ClipState::Deleted, &error));
-    const auto note = store.findClip(clip.id, &error);
-    QVERIFY(note);
-    QFile file(note->filePath);
-    QVERIFY(file.open(QIODevice::ReadOnly));
-    QByteArray original = file.readAll();
-    file.close();
-    original.replace("pinloom_type:", "custom_key: preserved\r\npinloom_type:");
-    QVERIFY(file.open(QIODevice::WriteOnly | QIODevice::Truncate));
-    QCOMPARE(file.write(original), original.size());
-    file.close();
-
-    const QString connectionName = QUuid::createUuid().toString();
-    {
-        auto db = QSqlDatabase::addDatabase("QSQLITE", connectionName);
-        db.setDatabaseName(dbPath);
-        QVERIFY(db.open());
-        QSqlQuery query(db);
-        QVERIFY2(query.exec("CREATE TRIGGER reject_delete BEFORE DELETE ON clips BEGIN SELECT RAISE(ABORT, 'forced removal failure'); END"),
-                 qPrintable(query.lastError().text()));
-        bool changed = false;
-        PersistentClipService service(
-            [&] { return repository.clips(); },
-            [&](const QString &id) { return repository.findClip(id); },
-            [&](const Clip &value) { return repository.upsertPersistentClip(value); },
-            [&](const QString &id) {
-                const bool removed = repository.permanentlyDeleteClip(id);
-                if (!removed && concurrentChange == 1) {
-                    QFile edited(note->filePath);
-                    changed = edited.open(QIODevice::Append)
-                        && edited.write("\nconcurrent user edit") > 0;
-                } else if (!removed && concurrentChange == 2) {
-                    changed = QFile::remove(note->filePath);
-                }
-                return removed;
-            }, [&] { return repository.lastError(); }, store);
-        QVERIFY(!service.permanentlyRemove(clip.id, &error));
-        QVERIFY2(error.contains("forced removal failure"), qPrintable(error));
-        QCOMPARE(service.findClip(clip.id)->state, ClipState::Deleted);
-        auto scan = store.scan();
-        QVERIFY2(scan.errors.isEmpty(), qPrintable(scan.errors.join(';')));
-        QCOMPARE(scan.documents.size(), concurrentChange == 2 ? 0 : 1);
-        if (concurrentChange == 0) {
-            QVERIFY(!error.contains("rollback failed"));
-            QCOMPARE(scan.documents.first().filePath, note->filePath);
-            QCOMPARE(scan.documents.first().clip.state, ClipState::Deleted);
-            QVERIFY(file.open(QIODevice::ReadOnly));
-            QCOMPARE(file.readAll(), original);
-            file.close();
-            QVERIFY(query.exec("DROP TRIGGER reject_delete"));
-            QVERIFY2(service.permanentlyRemove(clip.id, &error), qPrintable(error));
-            QVERIFY(!service.findClip(clip.id));
-            scan = store.scan();
-            QCOMPARE(scan.documents.size(), 1);
-            QVERIFY(scan.documents.first().forgotten);
-        } else {
-            QVERIFY(changed);
-            QVERIFY2(error.contains("rollback failed"), qPrintable(error));
-            if (concurrentChange == 1) {
-                QVERIFY(file.open(QIODevice::ReadOnly));
-                QVERIFY(file.readAll().endsWith("concurrent user edit"));
-                file.close();
-            } else QVERIFY(!QFile::exists(note->filePath));
-        }
-    }
-    QSqlDatabase::removeDatabase(connectionName);
-}
-
-void ClipTest::obsidianWatcherSynchronizesNewNotes()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-
-    InMemoryClipRepository index;
-    ObsidianClipStoreConfig config;
-    config.vaultPath = dir.path();
-    ObsidianClipSyncService syncService(index, config);
-    QVERIFY2(syncService.start(), qPrintable(syncService.lastError()));
-
-    InMemoryClipRepository source;
-    const QString clipId = saveInMemoryClip(source,
-                                            QStringLiteral("watcher body"),
-                                            QStringLiteral("Watcher clip"),
-                                            {},
-                                            {},
-                                            false,
-                                            QDateTime::currentDateTimeUtc(),
-                                            QDateTime::currentDateTimeUtc());
-    QVERIFY(!clipId.isEmpty());
-    ObsidianClipStore writer(config);
-    const ObsidianClipWriteResult written = writer.writeClip(source.findClip(clipId).value());
-    QVERIFY2(written.succeeded(), qPrintable(written.error));
-
-    QTRY_VERIFY_WITH_TIMEOUT(index.findClip(clipId).has_value(), 3000);
-    QCOMPARE(index.findClip(clipId)->text, QStringLiteral("watcher body"));
-    syncService.stop();
-}
-
-void ClipTest::obsidianRealVaultRoundTrip()
-{
-    const QString vaultPath = qEnvironmentVariable("PINLOOM_TEST_OBSIDIAN_VAULT").trimmed();
-    if (vaultPath.isEmpty()) {
-        QSKIP("PINLOOM_TEST_OBSIDIAN_VAULT is not configured");
-    }
-    QVERIFY2(QFileInfo(vaultPath).isDir(), qPrintable(vaultPath));
-
-    Clip clip;
-    clip.id = QStringLiteral("integration-%1").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
-    clip.kind = ClipKind::Text;
-    clip.state = ClipState::Saved;
-    clip.text = QStringLiteral("Pinloom Obsidian integration probe\nsecond line");
-    clip.name = QStringLiteral("Pinloom integration probe");
-    clip.aliases = {QStringLiteral("integration probe")};
-    clip.tags = {QStringLiteral("pinloom-test")};
-    clip.createdAt = QDateTime::currentDateTimeUtc();
-    clip.updatedAt = clip.createdAt;
-
-    ObsidianClipStoreConfig config;
-    config.vaultPath = vaultPath;
-    ObsidianClipStore store(config);
-    const ObsidianClipWriteResult written = store.writeClip(clip);
-    QVERIFY2(written.succeeded(), qPrintable(written.error));
-
-    QString error;
-    const std::optional<ObsidianClipDocument> reloaded = store.findClip(clip.id, &error);
-    if (!reloaded.has_value()) {
-        QFile::remove(written.filePath);
-    }
-    QVERIFY2(reloaded.has_value(), qPrintable(error));
-    QCOMPARE(reloaded->clip.text, clip.text);
-
-    InMemoryClipRepository index;
-    const ObsidianClipSyncResult synchronized = store.synchronize(index);
-    if (!synchronized.succeeded() || !index.findClip(clip.id).has_value()) {
-        QFile::remove(written.filePath);
-    }
-    QVERIFY2(synchronized.succeeded(), qPrintable(synchronized.fatalError));
-    QVERIFY(index.findClip(clip.id).has_value());
-    QCOMPARE(index.findClip(clip.id)->text, clip.text);
-    QVERIFY(QFile::remove(written.filePath));
 }
 
 void ClipTest::clipboardServiceCapturesTextIntoRepository()

@@ -514,11 +514,10 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::permanentlyDeleteAn
         }
     }
     LibraryBatchMutation mutation;
-    const QList<LibraryRoot> roots = repository_.libraryRoots();
     for (const Resource &resource : batch->updates) {
         const ResourceUsage usage = repository_.resourceUsage(resource.id)
                                         .value_or(ResourceUsage{resource.id});
-        if (shouldCleanupAnchorLibraryResource(resource, usage, roots)) {
+        if (shouldCleanupAnchorLibraryResource(resource, usage)) {
             mutation.permanentlyDeleteResourceIds.append(resource.id);
         } else {
             mutation.upserts.append(resource);
@@ -1055,6 +1054,9 @@ AnchorValidationResult AnchorLibraryManagementService::validateAnchor(const Reso
         semanticError = buildPowerPointJumpCommand(anchor, resource.location).error;
     } else if (isVisioLocatorType(type)) {
         semanticError = buildVisioJumpCommand(anchor, resource.location).error;
+    } else if (type == QLatin1String("file.open")) {
+        if (isRemoteLocation(targetFile) || !QFileInfo(targetFile).isFile())
+            semanticError = QStringLiteral("A file anchor requires an existing local file");
     } else if (type == QLatin1String("file.line") || type == QLatin1String("zeroslack.source")) {
         if (anchorLocatorLine(anchor) <= 0) {
             semanticError = QStringLiteral("File line is missing");

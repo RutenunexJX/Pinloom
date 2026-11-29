@@ -26,6 +26,13 @@ public:
     ~SqliteLibraryRepository() override;
 
     bool open(const QString &path, const QString &identityRegistryPath = {});
+    struct AnchorTargetRecord {
+        QString resourceId;
+        QString location;
+        Anchor anchor;
+    };
+    static std::optional<AnchorTargetRecord> readActiveAnchorTarget(const QString &databasePath,
+        const QString &anchorId, const QString &resourceId, QString &error);
     bool initialize();
     bool isOpen() const;
     QString lastError() const override;
@@ -45,10 +52,6 @@ public:
     bool clearResources() override;
     bool applyBatch(const LibraryBatchMutation &mutation) override;
 
-    bool upsertLibraryRoot(const LibraryRoot &root) override;
-    QList<LibraryRoot> libraryRoots() const override;
-    std::optional<LibraryRoot> findLibraryRoot(const QString &id) const override;
-    bool removeLibraryRoot(const QString &id) override;
 
     bool recordResourceOpen(const QString &resourceId) override;
     bool setResourcePinned(const QString &resourceId, bool pinned) override;
@@ -71,7 +74,6 @@ private:
     bool ensureAnchorLocatorColumns();
     bool ensureSoftDeleteColumns();
     bool ensureResourceRetentionColumn();
-    bool ensureLibraryRootColumns();
     bool migrateCanonicalAnchorSchema();
     bool migrateStableAnchorIdentitySchema();
     bool migrateLifecycleSearchSchema();
@@ -92,7 +94,6 @@ private:
                                                   SqliteSearchReadCounts *readCounts) const;
     std::optional<AnchorUsage> readAnchorUsage(const QString &resourceId, const Anchor &storedAnchor,
                                               SqliteSearchReadCounts *readCounts) const;
-    LibraryRoot hydrateLibraryRoot(QSqlQuery &query) const;
     ResourceUsage hydrateResourceUsage(QSqlQuery &query) const;
     AnchorUsage hydrateAnchorUsage(QSqlQuery &query) const;
     QStringList readStrings(const QString &table, const QString &column, const QString &resourceId) const;

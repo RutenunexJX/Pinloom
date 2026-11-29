@@ -7,8 +7,6 @@
 
 namespace Pinloom {
 
-class ObsidianClipStore;
-
 class PersistentClipService {
 public:
     using ListCallback = std::function<QList<Clip>()>;
@@ -17,14 +15,13 @@ public:
     using RemoveCallback = std::function<bool(const QString &)>;
     using ErrorCallback = std::function<QString()>;
 
-    PersistentClipService(InMemoryClipRepository &repository, ObsidianClipStore &obsidianStore);
-    PersistentClipService(SqliteClipRepository &repository, ObsidianClipStore &obsidianStore);
+    explicit PersistentClipService(InMemoryClipRepository &repository);
+    explicit PersistentClipService(SqliteClipRepository &repository);
     PersistentClipService(ListCallback list,
                           FindCallback find,
                           UpsertCallback upsert,
                           RemoveCallback remove,
-                          ErrorCallback repositoryError,
-                          ObsidianClipStore &obsidianStore);
+                          ErrorCallback repositoryError);
 
     QList<Clip> clips() const;
     std::optional<Clip> findClip(const QString &clipId) const;
@@ -36,9 +33,6 @@ public:
 
 private:
     bool fail(QString *error, const QString &message) const;
-    bool rollbackObsidianWrite(const QString &clipId,
-                               const std::optional<Clip> &previousDocument,
-                               QString *error) const;
     QString repositoryError(const QString &fallback) const;
 
     ListCallback list_;
@@ -46,7 +40,6 @@ private:
     UpsertCallback upsert_;
     RemoveCallback remove_;
     ErrorCallback repositoryError_;
-    ObsidianClipStore *obsidianStore_ = nullptr;
 };
 
 } // namespace Pinloom

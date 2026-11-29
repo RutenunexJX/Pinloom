@@ -7,7 +7,6 @@
 #include "pinloom/widgets/ClipCaptureDialog.h"
 #include "pinloom/widgets/ClipLibraryWindow.h"
 #include "pinloom/widgets/ClipTrayPresenter.h"
-#include "pinloom/widgets/LibraryRootWindow.h"
 #include "pinloom/widgets/ManualPdfAnchorDialog.h"
 #include "pinloom/widgets/PinloomCommandPanel.h"
 #include "pinloom/widgets/PinloomMainWindow.h"
@@ -451,7 +450,7 @@ private slots:
         QVERIFY(navigationPopup);
         QVERIFY(navigationPopup->findChild<QWidget *>("pinloomNavigationBar")->inherits("ElaNavigationBar"));
         auto *destinations = navigationPopup->findChild<QTreeView *>();
-        QVERIFY(destinations && destinations->model()->rowCount() == 6);
+        QVERIFY(destinations && destinations->model()->rowCount() == 5);
         QCOMPARE(destinations->model()->index(1, 0).data().toString(), QStringLiteral("Anchor"));
         snapshot(*navigationPopup, "navigation");
         QTest::keyClick(destinations, Qt::Key_Down);
@@ -465,7 +464,7 @@ private slots:
         QTest::keyClick(cancelPopup->findChild<QTreeView *>(), Qt::Key_Escape);
         QCOMPARE(command.commandText(), QStringLiteral("anchor "));
         QVERIFY(!QApplication::activePopupWidget());
-        const QStringList routes = {QString(), "anchor ", "clip ", "inbox ", "library ", "root "};
+        const QStringList routes = {QString(), "anchor ", "clip ", "inbox ", "library "};
         for (int row = 0; row < routes.size(); ++row) {
             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
             navigation->click();
@@ -547,7 +546,6 @@ private slots:
 
         AnchorLibraryWindow anchors({});
         QVERIFY(anchors.findChild<QScrollArea *>("anchorLibraryInspectorScroll")->inherits("ElaScrollArea"));
-        LibraryRootWindow roots({});
         ManualPdfAnchorDialog manual;
         manual.show();
         manual.findChild<QPushButton *>("manualPdfAnchorAdvancedToggleButton")->click();
@@ -563,7 +561,7 @@ private slots:
         QVERIFY(manualScroll->viewport()->rect().contains(QRect(zoom->mapTo(manualScroll->viewport(), QPoint()), zoom->size())));
         snapshot(manual, "manual-advanced");
         manual.close();
-        for (auto *surface : {static_cast<QWidget *>(&anchors), static_cast<QWidget *>(&roots), static_cast<QWidget *>(&manual)}) {
+        for (auto *surface : {static_cast<QWidget *>(&anchors), static_cast<QWidget *>(&manual)}) {
             QVERIFY(!surface->findChildren<QLineEdit *>().isEmpty());
             for (auto *input : surface->findChildren<QLineEdit *>()) {
                 // Spin/combo embedded editors are owned by Ela's parent control.
@@ -574,18 +572,12 @@ private slots:
         anchors.resize(1100, 620);
         anchors.show();
         snapshot(anchors, "anchors");
-        roots.resize(950, 570);
-        roots.show();
-        auto *fileTree = roots.findChild<QTreeView *>();
-        QVERIFY(fileTree && fileTree->inherits("ElaTreeView"));
-        QVERIFY(fileTree->isAnimated());
-        snapshot(roots, "roots");
-        QVERIFY(!roots.findChild<QWidget *>(QStringLiteral("pinloomNoticeBar")));
-        auto *notice = Ui::showNotice(&roots, QStringLiteral("Metadata saved. Existing files and IDs are unchanged."));
+        QVERIFY(!anchors.findChild<QWidget *>(QStringLiteral("pinloomNoticeBar")));
+        auto *notice = Ui::showNotice(&anchors, QStringLiteral("Metadata saved. Existing files and IDs are unchanged."));
         QVERIFY(notice && notice->inherits("ElaMessageBar"));
         QCoreApplication::processEvents();
-        QVERIFY(roots.rect().contains(notice->geometry()));
-        snapshot(roots, "notification");
+        QVERIFY(anchors.rect().contains(notice->geometry()));
+        snapshot(anchors, "notification");
 
         PinloomMainWindow main;
         QSignalSpy hidden(&main, &PinloomMainWindow::hiddenToTray);

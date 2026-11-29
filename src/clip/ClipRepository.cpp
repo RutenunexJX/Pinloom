@@ -201,24 +201,6 @@ ClipActionType clipActionTypeFromString(const QString &actionType)
         : ClipActionType::InsertText;
 }
 
-QString clipStorageBackendToString(ClipStorageBackend backend)
-{
-    switch (backend) {
-    case ClipStorageBackend::Local:
-        return QStringLiteral("local");
-    case ClipStorageBackend::Obsidian:
-        return QStringLiteral("obsidian");
-    }
-    return QStringLiteral("local");
-}
-
-ClipStorageBackend clipStorageBackendFromString(const QString &backend)
-{
-    return backend.compare(QStringLiteral("obsidian"), Qt::CaseInsensitive) == 0
-        ? ClipStorageBackend::Obsidian
-        : ClipStorageBackend::Local;
-}
-
 QStringList listFromStorage(const QString &stored)
 {
     return cleanStringList(stored.split(QLatin1Char('\n'), Qt::SkipEmptyParts));
@@ -403,6 +385,46 @@ GlobalIdentityObject identityObjectForClip(const Clip &clip)
 }
 
 } // namespace
+
+ClipCaptureResult prepareTextClip(const QString &text, const ClipCapturePolicy &policy,
+                                  const QString &sourceApp, const QDateTime &now)
+{
+    if (containsExcludedSourceApp(policy.excludedSourceApps, sourceApp)) {
+        return {ClipCaptureStatus::IgnoredExcludedSource, std::nullopt};
+    }
+
+    if (text.trimmed().isEmpty()) {
+        return {ClipCaptureStatus::IgnoredBlank, std::nullopt};
+    }
+
+    const QByteArray bytes = text.toUtf8();
+    if (policy.maxTextBytes >= 0 && bytes.size() > policy.maxTextBytes) {
+        return {ClipCaptureStatus::IgnoredTooLarge, std::nullopt};
+    }
+
+    if (containsSensitiveText(text, policy)) {
+        return {ClipCaptureStatus::IgnoredSensitiveContent, std::nullopt};
+    }
+
+    const QDateTime capturedAt = effectiveUtcNow(now);
+    Clip clip;
+    clip.id = makeClipId();
+    clip.kind = ClipKind::Text;
+    clip.state = ClipState::Temporary;
+    clip.text = text;
+    clip.preview = previewForText(text);
+    clip.contentHash = contentHashForBytes(bytes);
+    clip.createdAt = capturedAt;
+    clip.updatedAt = capturedAt;
+    clip.usedAt = capturedAt;
+    clip.sourceApp = sourceApp.trimmed();
+    clip.sizeBytes = bytes.size();
+    if (policy.temporaryTtlSeconds > 0) {
+        clip.expiresAt = capturedAt.addSecs(policy.temporaryTtlSeconds);
+    }
+
+    return {ClipCaptureStatus::Captured, clip};
+}
 
 bool ClipCaptureResult::captured() const
 {
@@ -612,6 +634,16 @@ bool SqliteClipRepository::initialize()
         }
     }
 
+    if (version < 5
+        && (!execute(QStringLiteral("CREATE TABLE clip_legacy_migration ("
+                                    "id INTEGER PRIMARY KEY CHECK(id = 1), archive_path TEXT NOT NULL, "
+                                    "complete INTEGER NOT NULL DEFAULT 0)"))
+            || !execute(QStringLiteral("CREATE TABLE clip_legacy_changes (id TEXT PRIMARY KEY, "
+                                       "fields INTEGER NOT NULL, original_updated_at TEXT)"))
+            || !recordMigration(5, QStringLiteral("local_saved_clip_migration")))) {
+        database_.rollback();
+        return false;
+    }
     if (!rebuildGlobalIdentityRegistry()) {
         database_.rollback();
         return false;
@@ -672,42 +704,11 @@ ClipCaptureResult SqliteClipRepository::captureText(const QString &text,
         return {ClipCaptureStatus::IgnoredPaused, std::nullopt};
     }
 
-    if (containsExcludedSourceApp(policy.excludedSourceApps, sourceApp)) {
-        return {ClipCaptureStatus::IgnoredExcludedSource, std::nullopt};
-    }
-
-    if (text.trimmed().isEmpty()) {
-        return {ClipCaptureStatus::IgnoredBlank, std::nullopt};
-    }
-
-    const QByteArray bytes = text.toUtf8();
-    if (policy.maxTextBytes >= 0 && bytes.size() > policy.maxTextBytes) {
-        return {ClipCaptureStatus::IgnoredTooLarge, std::nullopt};
-    }
-
-    if (containsSensitiveText(text, policy)) {
-        return {ClipCaptureStatus::IgnoredSensitiveContent, std::nullopt};
-    }
-
-    const QString contentHash = contentHashForBytes(bytes);
-    if (hasContentHash(contentHash)) {
+    const auto prepared = prepareTextClip(text, policy, sourceApp, capturedAt);
+    if (!prepared.captured()) return prepared;
+    const Clip &clip = *prepared.clip;
+    if (hasContentHash(clip.contentHash)) {
         return {ClipCaptureStatus::IgnoredDuplicate, std::nullopt};
-    }
-
-    Clip clip;
-    clip.id = makeClipId();
-    clip.kind = ClipKind::Text;
-    clip.state = ClipState::Temporary;
-    clip.text = text;
-    clip.preview = previewForText(text);
-    clip.contentHash = contentHash;
-    clip.createdAt = capturedAt;
-    clip.updatedAt = capturedAt;
-    clip.usedAt = capturedAt;
-    clip.sourceApp = sourceApp.trimmed();
-    clip.sizeBytes = bytes.size();
-    if (policy.temporaryTtlSeconds > 0) {
-        clip.expiresAt = capturedAt.addSecs(policy.temporaryTtlSeconds);
     }
 
     if (!database_.transaction()) {
@@ -730,7 +731,7 @@ ClipCaptureResult SqliteClipRepository::captureText(const QString &text,
     query.addBindValue(identityListToStorage(clip.aliases));
     query.addBindValue(listToStorage(clip.tags));
     query.addBindValue(clipActionTypeToString(clip.actionType));
-    query.addBindValue(clipStorageBackendToString(clip.storageBackend));
+    query.addBindValue(QStringLiteral("local"));
     query.addBindValue(clip.pinned ? 1 : 0);
     query.addBindValue(dateTimeToStorageValue(clip.createdAt));
     query.addBindValue(dateTimeToStorageValue(clip.updatedAt));
@@ -853,7 +854,20 @@ bool SqliteClipRepository::upsertPersistentClip(const Clip &clip)
         setLastError(QStringLiteral("Database is not open"));
         return false;
     }
+    if (!database_.transaction()) {
+        setLastError(database_.lastError().text());
+        return false;
+    }
+    if (!recordLocalClipEdit(clip) || !writePersistentClip(clip) || !database_.commit()) {
+        if (lastError_.isEmpty()) setLastError(database_.lastError().text());
+        database_.rollback();
+        return false;
+    }
+    return true;
+}
 
+bool SqliteClipRepository::writePersistentClip(const Clip &clip)
+{
     QString error;
     const std::optional<Clip> normalized = normalizedPersistentClip(clip, &error);
     if (!normalized.has_value()) {
@@ -861,26 +875,11 @@ bool SqliteClipRepository::upsertPersistentClip(const Clip &clip)
         return false;
     }
 
-    if (normalized->state == ClipState::Saved) {
-        const ClipIdentityValidationResult identity =
-            validateClipIdentity(clips(), normalized->id, normalized->name, normalized->aliases);
-        if (!identity.valid) {
-            lastIdentityConflict_ = identity.conflict;
-            setLastError(identity.error);
-            return false;
-        }
-    }
-
-    if (!database_.transaction()) {
-        setLastError(database_.lastError().text());
-        return false;
-    }
     QString identityError;
     if (!replaceSqliteGlobalIdentityObjects(database_,
                                             {identityObjectForClip(normalized.value())},
                                             &lastIdentityConflict_,
                                             &identityError)) {
-        database_.rollback();
         setLastError(identityError);
         return false;
     }
@@ -894,7 +893,7 @@ bool SqliteClipRepository::upsertPersistentClip(const Clip &clip)
                                  "kind = excluded.kind, state = excluded.state, text = excluded.text, "
                                  "preview = excluded.preview, content_hash = excluded.content_hash, "
                                  "name = excluded.name, aliases = excluded.aliases, tags = excluded.tags, "
-                                 "action_type = excluded.action_type, storage_backend = excluded.storage_backend, "
+                                 "action_type = excluded.action_type, "
                                  "pinned = excluded.pinned, created_at = excluded.created_at, "
                                  "updated_at = excluded.updated_at, used_at = excluded.used_at, expires_at = NULL, "
                                  "source_app = excluded.source_app, "
@@ -910,7 +909,7 @@ bool SqliteClipRepository::upsertPersistentClip(const Clip &clip)
     query.addBindValue(identityListToStorage(normalized->aliases));
     query.addBindValue(listToStorage(normalized->tags));
     query.addBindValue(clipActionTypeToString(normalized->actionType));
-    query.addBindValue(clipStorageBackendToString(normalized->storageBackend));
+    query.addBindValue(QStringLiteral("local"));
     query.addBindValue(normalized->pinned ? 1 : 0);
     query.addBindValue(dateTimeToStorageValue(normalized->createdAt));
     query.addBindValue(dateTimeToStorageValue(normalized->updatedAt));
@@ -920,21 +919,10 @@ bool SqliteClipRepository::upsertPersistentClip(const Clip &clip)
     query.addBindValue(normalized->sourceUri);
     query.addBindValue(static_cast<qlonglong>(normalized->sizeBytes));
     if (!query.exec()) {
-        database_.rollback();
         setLastError(query.lastError().text());
         return false;
     }
-    if (!rebuildMetadataIndex(normalized.value()) || !database_.commit()) {
-        const QString errorText = lastError_.trimmed().isEmpty()
-            ? database_.lastError().text()
-            : lastError_;
-        database_.rollback();
-        setLastError(errorText);
-        return false;
-    }
-
-    lastError_.clear();
-    return true;
+    return rebuildMetadataIndex(normalized.value());
 }
 
 bool SqliteClipRepository::restoreClip(const QString &id, const QDateTime &now)
@@ -979,20 +967,26 @@ bool SqliteClipRepository::permanentlyDeleteClip(const QString &id)
         setLastError(database_.lastError().text());
         return false;
     }
+    if (!deletePersistentClipRows(id) || !protectLocalClipId(id) || !database_.commit()) {
+        if (lastError_.isEmpty()) setLastError(database_.lastError().text());
+        database_.rollback();
+        return false;
+    }
+    lastError_.clear();
+    return true;
+}
+
+bool SqliteClipRepository::deletePersistentClipRows(const QString &id)
+{
     QSqlQuery removeFts(database_);
     removeFts.prepare(QStringLiteral("DELETE FROM clip_fts WHERE clip_id = ?"));
     removeFts.addBindValue(id);
     QSqlQuery removeClip(database_);
     removeClip.prepare(QStringLiteral("DELETE FROM clips WHERE id = ?"));
     removeClip.addBindValue(id);
-    if (!removeFts.exec() || !removeClip.exec() || !database_.commit()) {
-        const QString errorText = !removeFts.lastError().text().trimmed().isEmpty()
-            ? removeFts.lastError().text()
-            : (!removeClip.lastError().text().trimmed().isEmpty()
-                   ? removeClip.lastError().text()
-                   : database_.lastError().text());
-        database_.rollback();
-        setLastError(errorText);
+    if (!removeFts.exec() || !removeClip.exec()) {
+        setLastError(removeFts.lastError().isValid() ? removeFts.lastError().text()
+                                                     : removeClip.lastError().text());
         return false;
     }
     lastError_.clear();
@@ -1066,7 +1060,7 @@ QList<Clip> SqliteClipRepository::searchCandidates(const ClipCandidateQuery &can
 
     const QString columns = QStringLiteral(
         "c.id, c.kind, c.state, c.text, c.preview, c.content_hash, c.name, c.aliases, c.tags, "
-        "c.action_type, c.storage_backend, c.pinned, c.created_at, c.updated_at, c.used_at, "
+        "c.action_type, c.pinned, c.created_at, c.updated_at, c.used_at, "
         "c.expires_at, c.source_app, c.source_window_title, c.source_uri, c.size_bytes");
     QString sql = QStringLiteral("SELECT %1 FROM clips c WHERE c.state IN (%2)")
                       .arg(columns, states.join(QStringLiteral(", ")));
@@ -1203,7 +1197,7 @@ std::optional<Clip> SqliteClipRepository::findClip(const QString &id) const
 
     QSqlQuery query(database_);
     query.prepare(QStringLiteral("SELECT id, kind, state, text, preview, content_hash, name, aliases, tags, "
-                                 "action_type, storage_backend, pinned, created_at, updated_at, used_at, "
+                                 "action_type, pinned, created_at, updated_at, used_at, "
                                  "expires_at, source_app, source_window_title, source_uri, size_bytes "
                                  "FROM clips WHERE id = ?"));
     query.addBindValue(id);
@@ -1628,7 +1622,7 @@ QList<Clip> SqliteClipRepository::readClips(const QString &whereClause) const
     }
 
     QString sql = QStringLiteral("SELECT id, kind, state, text, preview, content_hash, name, aliases, tags, "
-                                 "action_type, storage_backend, pinned, created_at, updated_at, used_at, "
+                                 "action_type, pinned, created_at, updated_at, used_at, "
                                  "expires_at, source_app, source_window_title, source_uri, size_bytes "
                                  "FROM clips");
     if (!whereClause.trimmed().isEmpty()) {
@@ -1662,16 +1656,15 @@ Clip SqliteClipRepository::hydrateClip(QSqlQuery &query) const
     clip.aliases = identityListFromStorage(query.value(7).toString());
     clip.tags = listFromStorage(query.value(8).toString());
     clip.actionType = clipActionTypeFromString(query.value(9).toString());
-    clip.storageBackend = clipStorageBackendFromString(query.value(10).toString());
-    clip.pinned = query.value(11).toInt() != 0;
-    clip.createdAt = dateTimeFromStorageValue(query.value(12));
-    clip.updatedAt = dateTimeFromStorageValue(query.value(13));
-    clip.usedAt = dateTimeFromStorageValue(query.value(14));
-    clip.expiresAt = dateTimeFromStorageValue(query.value(15));
-    clip.sourceApp = query.value(16).toString();
-    clip.sourceWindowTitle = query.value(17).toString();
-    clip.sourceUri = query.value(18).toString();
-    clip.sizeBytes = static_cast<qsizetype>(query.value(19).toLongLong());
+    clip.pinned = query.value(10).toInt() != 0;
+    clip.createdAt = dateTimeFromStorageValue(query.value(11));
+    clip.updatedAt = dateTimeFromStorageValue(query.value(12));
+    clip.usedAt = dateTimeFromStorageValue(query.value(13));
+    clip.expiresAt = dateTimeFromStorageValue(query.value(14));
+    clip.sourceApp = query.value(15).toString();
+    clip.sourceWindowTitle = query.value(16).toString();
+    clip.sourceUri = query.value(17).toString();
+    clip.sizeBytes = static_cast<qsizetype>(query.value(18).toLongLong());
     return clip;
 }
 
@@ -1699,45 +1692,13 @@ ClipCaptureResult InMemoryClipRepository::captureText(const QString &text,
         return {ClipCaptureStatus::IgnoredPaused, std::nullopt};
     }
 
-    if (containsExcludedSourceApp(policy.excludedSourceApps, sourceApp)) {
-        return {ClipCaptureStatus::IgnoredExcludedSource, std::nullopt};
-    }
-
-    if (text.trimmed().isEmpty()) {
-        return {ClipCaptureStatus::IgnoredBlank, std::nullopt};
-    }
-
-    const QByteArray bytes = text.toUtf8();
-    if (policy.maxTextBytes >= 0 && bytes.size() > policy.maxTextBytes) {
-        return {ClipCaptureStatus::IgnoredTooLarge, std::nullopt};
-    }
-
-    if (containsSensitiveText(text, policy)) {
-        return {ClipCaptureStatus::IgnoredSensitiveContent, std::nullopt};
-    }
-
-    const QString contentHash = contentHashForBytes(bytes);
-    const bool duplicate = std::any_of(clips_.cbegin(), clips_.cend(), [&](const Clip &clip) {
-        return clip.contentHash == contentHash;
-    });
-    if (duplicate) {
+    const auto prepared = prepareTextClip(text, policy, sourceApp, capturedAt);
+    if (!prepared.captured()) return prepared;
+    const Clip &clip = *prepared.clip;
+    if (std::any_of(clips_.cbegin(), clips_.cend(), [&](const Clip &existing) {
+            return existing.contentHash == clip.contentHash;
+        })) {
         return {ClipCaptureStatus::IgnoredDuplicate, std::nullopt};
-    }
-
-    Clip clip;
-    clip.id = makeClipId();
-    clip.kind = ClipKind::Text;
-    clip.state = ClipState::Temporary;
-    clip.text = text;
-    clip.preview = previewForText(text);
-    clip.contentHash = contentHash;
-    clip.createdAt = capturedAt;
-    clip.updatedAt = capturedAt;
-    clip.usedAt = capturedAt;
-    clip.sourceApp = sourceApp.trimmed();
-    clip.sizeBytes = bytes.size();
-    if (policy.temporaryTtlSeconds > 0) {
-        clip.expiresAt = capturedAt.addSecs(policy.temporaryTtlSeconds);
     }
 
     clips_.append(clip);

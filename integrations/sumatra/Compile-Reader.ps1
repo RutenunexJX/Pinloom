@@ -1,5 +1,5 @@
 param(
-    [string]$ToolsRoot = 'E:\SumatraPDF\Tools',
+    [string]$ToolsRoot = 'D:\AppSuite\Dependencies\SumatraPDF-Tools',
     [string]$Configuration = 'Release',
     [int]$Jobs = 4,
     [switch]$SkipReferences

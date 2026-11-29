@@ -4,7 +4,6 @@
 #include "pinloom/core/AnchorLibraryPolicy.h"
 #include "pinloom/core/AnchorLocator.h"
 #include "pinloom/core/InboxFileCapture.h"
-#include "pinloom/core/LibraryRoot.h"
 #include "pinloom/core/Schema.h"
 
 #include <QDir>
@@ -20,6 +19,7 @@
 #include <QTemporaryDir>
 #include <QTest>
 #include <QUuid>
+#include <QUrl>
 #include <QVariant>
 #include <algorithm>
 #include <optional>
@@ -36,8 +36,7 @@ private slots:
     void preservesContentAcrossPointReadsAndLifecycleChanges();
     void persistsAndSearchesAnchorLocatorFields();
     void persistsAndSearchesInboxFiles();
-    void persistsLibraryRootsAndProtectsSyncRoot();
-    void cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots();
+    void cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRetainedFolders();
     void ranksAnchorAndFilenameMatchesBeforePathNoise();
     void ranksExactMatchesWithinMatchType();
     void tracksUsageAndRanksRecallSignals();
@@ -58,6 +57,8 @@ private slots:
     void tracksAnchorUsageAndRanksAnchorRecall();
     void upgradesVersionOneDatabase();
     void upgradesVersionTwoDatabaseWithRoots();
+    void retiresVersionSixteenRootsPreservingFileMetadata_data();
+    void retiresVersionSixteenRootsPreservingFileMetadata();
     void upgradesVersionSevenDatabaseWithLegacyAnchors();
     void upgradesConfiguredExistingDatabaseCopy();
 };
@@ -575,53 +576,7 @@ void SqliteRepositoryTest::persistsAndSearchesInboxFiles()
     QCOMPARE(tagResults.first().resource.id, resourceId);
 }
 
-void SqliteRepositoryTest::persistsLibraryRootsAndProtectsSyncRoot()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    const QString databasePath = dir.filePath(QStringLiteral("pinloom.sqlite3"));
-    const QString syncPath = dir.filePath(QStringLiteral("PinloomRoot"));
-    const QString customPath = dir.filePath(QStringLiteral("Reference"));
-    QVERIFY(QDir().mkpath(syncPath));
-    QVERIFY(QDir().mkpath(customPath));
-
-    const LibraryRoot syncRoot = makeLibraryRootForPath(syncPath, true);
-    LibraryRoot customRoot = makeLibraryRootForPath(customPath);
-    customRoot.displayName = QStringLiteral("Reference library");
-    customRoot.ignoredDirectoryNames = {QStringLiteral("build"), QStringLiteral("cache")};
-
-    {
-        SqliteLibraryRepository repository;
-        QVERIFY2(repository.open(databasePath), qPrintable(repository.lastError()));
-        QVERIFY2(repository.initialize(), qPrintable(repository.lastError()));
-        QVERIFY2(repository.upsertLibraryRoot(customRoot), qPrintable(repository.lastError()));
-        QVERIFY2(repository.upsertLibraryRoot(syncRoot), qPrintable(repository.lastError()));
-
-        const QList<LibraryRoot> roots = repository.libraryRoots();
-        QCOMPARE(roots.size(), 2);
-        QCOMPARE(roots.first().id, syncRoot.id);
-        QVERIFY(roots.first().syncRoot);
-        QVERIFY(!repository.removeLibraryRoot(syncRoot.id));
-        QCOMPARE(repository.lastError(), QStringLiteral("The default sync root cannot be removed"));
-    }
-
-    {
-        SqliteLibraryRepository repository;
-        QVERIFY2(repository.open(databasePath), qPrintable(repository.lastError()));
-        QVERIFY2(repository.initialize(), qPrintable(repository.lastError()));
-        const std::optional<LibraryRoot> reopened = repository.findLibraryRoot(customRoot.id);
-        QVERIFY(reopened.has_value());
-        QCOMPARE(reopened->path, normalizedLibraryRootPath(customPath));
-        QCOMPARE(reopened->displayName, QStringLiteral("Reference library"));
-        QCOMPARE(reopened->ignoredDirectoryNames,
-                 (QStringList{QStringLiteral("build"), QStringLiteral("cache")}));
-        QVERIFY(reopened->updatedAt.isValid());
-        QVERIFY(repository.removeLibraryRoot(customRoot.id));
-        QCOMPARE(repository.libraryRoots().size(), 1);
-    }
-}
-
-void SqliteRepositoryTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots()
+void SqliteRepositoryTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRetainedFolders()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
@@ -636,7 +591,6 @@ void SqliteRepositoryTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots
 
     QString unmarkedId;
     QString rootResourceId;
-    LibraryRoot root;
     {
         SqliteLibraryRepository repository;
         QVERIFY2(repository.open(databasePath), qPrintable(repository.lastError()));
@@ -654,12 +608,11 @@ void SqliteRepositoryTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots
         unmarked.anchors = {fileAnchor};
         QVERIFY2(repository.upsertResource(unmarked), qPrintable(repository.lastError()));
 
-        root = makeLibraryRootForPath(rootPath);
-        QVERIFY2(repository.upsertLibraryRoot(root), qPrintable(repository.lastError()));
         Resource rootResource;
         rootResource.id = inboxResourceIdForPath(rootPath);
         rootResourceId = rootResource.id;
         rootResource.kind = ResourceKind::Folder;
+        rootResource.explicitlyRetained = true;
         rootResource.title = QStringLiteral("Root configuration");
         rootResource.location = rootPath;
         Anchor rootAnchor = testAnchor(QStringLiteral("Root anchor"));
@@ -680,7 +633,6 @@ void SqliteRepositoryTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots
         QVERIFY(protectedRootResource->anchors.isEmpty());
         QVERIFY(!shouldProvideAnchorLibraryResource(
             protectedRootResource.value(), ResourceUsage{protectedRootResource->id}));
-        QCOMPARE(repository.libraryRoots().size(), 1);
     }
 
     QVERIFY(QFileInfo::exists(filePath));
@@ -691,8 +643,6 @@ void SqliteRepositoryTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots
     const std::optional<Resource> protectedRootResource = reopened.findResource(rootResourceId);
     QVERIFY(protectedRootResource.has_value());
     QVERIFY(protectedRootResource->anchors.isEmpty());
-    QCOMPARE(reopened.libraryRoots().size(), 1);
-    QCOMPARE(reopened.libraryRoots().first().id, root.id);
 }
 
 void SqliteRepositoryTest::ranksAnchorAndFilenameMatchesBeforePathNoise()
@@ -1737,6 +1687,113 @@ void SqliteRepositoryTest::upgradesVersionOneDatabase()
     QCOMPARE(fileResults.first().resource.id, QStringLiteral("legacy"));
 }
 
+void SqliteRepositoryTest::retiresVersionSixteenRootsPreservingFileMetadata_data()
+{
+    QTest::addColumn<bool>("fileUri");
+    QTest::newRow("local path") << false;
+    QTest::newRow("local file URI") << true;
+}
+
+void SqliteRepositoryTest::retiresVersionSixteenRootsPreservingFileMetadata()
+{
+    QFETCH(bool, fileUri);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString dbPath = dir.filePath("pinloom.sqlite3");
+    const QString filePath = dir.filePath("original.custom");
+    QFile source(filePath);
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    source.write("original bytes");
+    source.close();
+
+    Resource legacy;
+    legacy.id = "legacy-existing-file";
+    legacy.kind = ResourceKind::File;
+    legacy.location = fileUri ? QUrl::fromLocalFile(filePath).toString() : filePath;
+    legacy.title = "Existing title";
+    legacy.tags = {"old-tag"};
+    legacy.aliases = {"old alias"};
+    Anchor native = testAnchor("Existing line", "file.line", 2);
+    native.id = "old-stable-anchor";
+    native.targetFile = filePath;
+    legacy.anchors = {native};
+    {
+        SqliteLibraryRepository repository;
+        QVERIFY(repository.open(dbPath));
+        QVERIFY(repository.initialize());
+        QVERIFY(repository.upsertResource(legacy));
+        QVERIFY(repository.setResourcePinned(legacy.id, true));
+        QVERIFY(repository.recordResourceOpen(legacy.id));
+    }
+    const QString conn = QUuid::createUuid().toString();
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+        db.setDatabaseName(dbPath);
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(q.exec("DELETE FROM schema_migrations WHERE version = 17"));
+        QVERIFY(q.exec("CREATE TABLE library_roots (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, "
+                       "display_name TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, sync_root INTEGER "
+                       "NOT NULL DEFAULT 0, ignored_directory_names TEXT, updated_at TEXT)"));
+        q.prepare("INSERT INTO library_roots(id,path,display_name,sync_root) VALUES('old',?,'Original',1)");
+        q.addBindValue(dir.path());
+        QVERIFY(q.exec());
+    }
+    QSqlDatabase::removeDatabase(conn);
+    QString wholeId;
+    {
+        SqliteLibraryRepository repository;
+        QVERIFY(repository.open(dbPath));
+        QVERIFY2(repository.initialize(), qPrintable(repository.lastError()));
+        InboxFileSaveRequest request;
+        request.filePath = filePath;
+        request.aliases = {"new alias"};
+        request.tags = {"new-tag"};
+        request.anchorName = "Whole original";
+        const auto result = saveInboxFile(repository, request);
+        QVERIFY2(result.success(), qPrintable(result.status));
+        QCOMPARE(result.resourceId, legacy.id);
+        const auto updated = repository.findResource(legacy.id);
+        QVERIFY(updated);
+        QCOMPARE(updated->title, legacy.title);
+        QCOMPARE(updated->aliases.size(), 2);
+        QVERIFY(updated->aliases.contains("old alias") && updated->aliases.contains("new alias"));
+        QCOMPARE(updated->tags.size(), 2);
+        QVERIFY(updated->tags.contains("old-tag") && updated->tags.contains("new-tag"));
+        QCOMPARE(updated->anchors.size(), 2);
+        QCOMPARE(updated->anchors.first().id, native.id);
+        QCOMPARE(updated->anchors.first().locatorJson, native.locatorJson);
+        wholeId = updated->anchors.last().id;
+        QVERIFY(!wholeId.isEmpty());
+        QVERIFY(repository.resourceUsage(legacy.id)->pinned);
+        QCOMPARE(repository.resourceUsage(legacy.id)->openCount, 1);
+        QVERIFY(saveInboxFile(repository, request).success());
+    }
+    SqliteLibraryRepository reopened;
+    QVERIFY(reopened.open(dbPath));
+    QVERIFY(reopened.initialize());
+    const auto stored = reopened.findResource(legacy.id);
+    QVERIFY(stored);
+    QCOMPARE(stored->anchors.size(), 2);
+    QCOMPARE(stored->anchors.last().id, wholeId);
+    QCOMPARE(reopened.resourceLocations().size(), 1);
+    QVERIFY(reopened.softDeleteResource(legacy.id));
+    InboxFileSaveRequest trashed;
+    trashed.filePath = filePath;
+    trashed.anchorName = "Unwanted duplicate";
+    QVERIFY(!saveInboxFile(reopened, trashed).success());
+    QCOMPARE(reopened.resourceLocations().size(), 1);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    QCOMPARE(source.readAll(), QByteArray("original bytes"));
+    {
+        auto db = QSqlDatabase::addDatabase("QSQLITE", conn);
+        db.setDatabaseName(dbPath);
+        QVERIFY(db.open());
+        QVERIFY(!db.tables().contains("library_roots"));
+    }
+    QSqlDatabase::removeDatabase(conn);
+}
+
 void SqliteRepositoryTest::upgradesVersionTwoDatabaseWithRoots()
 {
     QTemporaryDir dir;
@@ -1752,23 +1809,6 @@ void SqliteRepositoryTest::upgradesVersionTwoDatabaseWithRoots()
     const std::optional<Resource> legacy = repository.findResource(QStringLiteral("legacy"));
     QVERIFY(legacy.has_value());
     QCOMPARE(legacy->kind, ResourceKind::File);
-
-    QList<LibraryRoot> roots = repository.libraryRoots();
-    QCOMPARE(roots.size(), 1);
-    QCOMPARE(roots.first().id, QStringLiteral("dir:test"));
-    QCOMPARE(roots.first().path, normalizedLibraryRootPath(QStringLiteral("E:/test")));
-    QVERIFY(!roots.first().syncRoot);
-
-    LibraryRoot upgradedRoot = makeLibraryRootForPath(QStringLiteral("E:/test"));
-    upgradedRoot.enabled = true;
-    upgradedRoot.displayName = QStringLiteral("Migrated test root");
-    upgradedRoot.ignoredDirectoryNames = {QStringLiteral("cache")};
-    QVERIFY2(repository.upsertLibraryRoot(upgradedRoot), qPrintable(repository.lastError()));
-    roots = repository.libraryRoots();
-    QCOMPARE(roots.size(), 1);
-    QCOMPARE(roots.first().id, upgradedRoot.id);
-    QCOMPARE(roots.first().displayName, QStringLiteral("Migrated test root"));
-    QCOMPARE(roots.first().ignoredDirectoryNames, QStringList{QStringLiteral("cache")});
 
     Resource resource;
     resource.id = QStringLiteral("anchored");
@@ -1793,10 +1833,7 @@ void SqliteRepositoryTest::upgradesVersionTwoDatabaseWithRoots()
     QVERIFY(rawQuery.exec(QStringLiteral("SELECT COUNT(*) FROM sqlite_master "
                                          "WHERE type = 'table' AND name = 'library_roots'")));
     QVERIFY(rawQuery.next());
-    QCOMPARE(rawQuery.value(0).toInt(), 1);
-    QVERIFY(rawQuery.exec(QStringLiteral("SELECT COUNT(*) FROM library_roots")));
-    QVERIFY(rawQuery.next());
-    QCOMPARE(rawQuery.value(0).toInt(), 1);
+    QCOMPARE(rawQuery.value(0).toInt(), 0);
     QVERIFY(rawQuery.exec(QStringLiteral("SELECT COUNT(*) FROM schema_migrations WHERE version = 14")));
     QVERIFY(rawQuery.next());
     QCOMPARE(rawQuery.value(0).toInt(), 1);
@@ -1894,7 +1931,7 @@ void SqliteRepositoryTest::upgradesVersionSevenDatabaseWithLegacyAnchors()
     QVERIFY(rawQuery.exec(QStringLiteral("SELECT COUNT(*) FROM sqlite_master "
                                          "WHERE type = 'table' AND name IN ('library_roots', 'resource_relations')")));
     QVERIFY(rawQuery.next());
-    QCOMPARE(rawQuery.value(0).toInt(), 1);
+    QCOMPARE(rawQuery.value(0).toInt(), 0);
     rawQuery = QSqlQuery();
     rawDatabase.close();
     rawDatabase = QSqlDatabase();

@@ -2,7 +2,6 @@
 #include "pinloom/application/NativePdfCapture.h"
 #include "pinloom/core/SqliteLibraryRepository.h"
 #include "pinloom/core/InMemoryLibraryRepository.h"
-#include "pinloom/clip/ObsidianClipStore.h"
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
@@ -110,7 +109,7 @@ private slots:
             const auto identity = temp.filePath("identity.sqlite3");
             QVERIFY(library.open(temp.filePath("pinloom.sqlite3"), identity)); QVERIFY(library.initialize());
             QVERIFY(clips.open(temp.filePath("clips.sqlite3"), identity)); QVERIFY(clips.initialize());
-            ObsidianClipStore store; PersistentClipService persistent(clips, store);
+            PersistentClipService persistent(clips);
             QString openedResourceId, openedAnchorId;
             QJsonObject openedLocator;
             CommandSessionCallbacks callbacks;
@@ -306,7 +305,7 @@ private slots:
             const auto identity = temp.filePath("identity.sqlite3");
             QVERIFY(library.open(temp.filePath("pinloom.sqlite3"), identity)); QVERIFY(library.initialize());
             QVERIFY(clips.open(temp.filePath("clips.sqlite3"), identity)); QVERIFY(clips.initialize());
-            ObsidianClipStore store; PersistentClipService persistent(clips, store);
+            PersistentClipService persistent(clips);
             QString blocked; int refreshes = 0;
             CommandSessionCallbacks callbacks;
             callbacks.writeBlockReason = [&] { return blocked; };

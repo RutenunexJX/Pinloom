@@ -1,7 +1,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$ReaderSource,
     [Parameter(Mandatory = $true)][string]$OutputDirectory,
-    [string]$ToolsRoot = 'E:\SumatraPDF\Tools'
+    [string]$ToolsRoot = 'D:\AppSuite\Dependencies\SumatraPDF-Tools'
 )
 $ErrorActionPreference = 'Stop'
 $revision = (& git -C $ReaderSource rev-parse HEAD).Trim()

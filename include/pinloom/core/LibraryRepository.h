@@ -1,6 +1,5 @@
 #pragma once
 
-#include "pinloom/core/LibraryRoot.h"
 #include "pinloom/core/GlobalIdentity.h"
 #include "pinloom/core/Resource.h"
 #include "pinloom/core/ResourceUsage.h"
@@ -70,10 +69,6 @@ public:
     virtual bool clearResources() = 0;
     virtual bool applyBatch(const LibraryBatchMutation &mutation) = 0;
 
-    virtual bool upsertLibraryRoot(const LibraryRoot &root) = 0;
-    virtual QList<LibraryRoot> libraryRoots() const = 0;
-    virtual std::optional<LibraryRoot> findLibraryRoot(const QString &id) const = 0;
-    virtual bool removeLibraryRoot(const QString &id) = 0;
 
     virtual bool recordResourceOpen(const QString &resourceId) = 0;
     virtual bool setResourcePinned(const QString &resourceId, bool pinned) = 0;

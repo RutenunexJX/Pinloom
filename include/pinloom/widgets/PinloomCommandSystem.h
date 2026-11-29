@@ -18,7 +18,6 @@ enum class PinloomCommandNamespace {
     Anchor,
     Inbox,
     Library,
-    Root,
     Application
 };
 
@@ -33,7 +32,6 @@ enum class PinloomCommandId {
     InboxSearch,
     OpenSearch,
     RestoreSearch,
-    RootLibrary,
     Settings,
     Diagnostics,
     // Internal command used by host/deep-link activation. It is intentionally

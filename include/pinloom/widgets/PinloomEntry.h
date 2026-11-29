@@ -39,6 +39,7 @@ struct PinloomEntry {
     int resultRow = -1;
     double score = 0.0;
     std::optional<Anchor> anchor;
+    bool belongsToInbox = false;
 };
 
 struct PinloomOpenTarget {

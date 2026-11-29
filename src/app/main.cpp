@@ -12,12 +12,10 @@
 #include "pinloom/clip/ClipboardCaptureService.h"
 #include "pinloom/clip/ClipAction.h"
 #include "pinloom/clip/HyperHotkeyService.h"
-#include "pinloom/clip/ObsidianClipStore.h"
 #include "pinloom/clip/PersistentClipService.h"
 #include "pinloom/clip/ClipTrayController.h"
 #include "pinloom/core/ExplorerFileSelection.h"
 #include "pinloom/core/InboxFileCapture.h"
-#include "pinloom/core/LibraryRoot.h"
 #include "pinloom/core/NativeAnchorCapture.h"
 #include "pinloom/core/SumatraPdfCommand.h"
 #include "pinloom/core/SumatraPdfDdeClient.h"
@@ -32,7 +30,6 @@
 #include "pinloom/widgets/ClipQuickPicker.h"
 #include "pinloom/widgets/AnchorCaptureDialog.h"
 #include "pinloom/widgets/AnchorLibraryWindow.h"
-#include "pinloom/widgets/LibraryRootWindow.h"
 #include "pinloom/widgets/MainPanelHotkey.h"
 #include "pinloom/widgets/PinloomCommandPanel.h"
 #include "pinloom/widgets/PinloomMainWindow.h"
@@ -81,7 +78,6 @@
 #include <QTimer>
 #include <QToolTip>
 #include <QUrl>
-#include <QUuid>
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -253,8 +249,6 @@ int main(int argc, char *argv[])
     }
     const bool hasAutomaticClipboardCaptureDecision =
         appSettingsStore.contains(QStringLiteral("clip/automaticCaptureEnabled"));
-    const bool hasDefaultLibraryRootSetting =
-        appSettingsStore.contains(QStringLiteral("library/defaultRootPath"));
     Pinloom::PinloomAppSettings runtimeSettings =
         Pinloom::loadPinloomAppSettings(appSettingsStore, appDataPath);
     if (!hasAutomaticClipboardCaptureDecision) {
@@ -296,30 +290,6 @@ int main(int argc, char *argv[])
                               QStringLiteral("Pinloom"),
                               QStringLiteral("Unable to initialize Pinloom database:\n%1").arg(repository.lastError()));
         return 1;
-    }
-    if (!hasDefaultLibraryRootSetting) {
-        for (const Pinloom::LibraryRoot &root : repository.libraryRoots()) {
-            if (root.syncRoot) {
-                runtimeSettings.defaultLibraryRootPath = root.path;
-                break;
-            }
-        }
-    }
-    const QString startupDefaultRoot =
-        Pinloom::normalizedLibraryRootPath(runtimeSettings.defaultLibraryRootPath);
-    if (startupDefaultRoot.isEmpty() || QFileInfo(startupDefaultRoot).isDir()) {
-        QString defaultRootError;
-        if (!Pinloom::configureDefaultLibraryRoot(repository,
-                                                  startupDefaultRoot,
-                                                  &defaultRootError)) {
-            Pinloom::Ui::warning(nullptr,
-                                 QStringLiteral("Pinloom Default Root"),
-                                 defaultRootError);
-        }
-    }
-    if (!hasDefaultLibraryRootSetting) {
-        Pinloom::savePinloomAppSettings(appSettingsStore, runtimeSettings);
-        appSettingsStore.sync();
     }
     const QString anchorLibraryBackupDirectory =
         QDir(appDataPath).filePath(QStringLiteral("backups/anchor-library"));
@@ -431,47 +401,17 @@ int main(int argc, char *argv[])
         }
     }
 
-    const auto obsidianConfigForSettings = [](const Pinloom::PinloomAppSettings &settings) {
-        Pinloom::ObsidianClipStoreConfig config;
-        config.vaultPath = settings.obsidianVaultPath;
-        config.archiveDirectory = settings.obsidianArchiveDirectory;
-        return config;
-    };
-    Pinloom::ObsidianClipStore obsidianClipStore(obsidianConfigForSettings(runtimeSettings));
-    std::unique_ptr<Pinloom::ObsidianClipSyncService> obsidianSyncService;
-    if (clipHost && clipHost->sqliteRepository()) {
-        obsidianSyncService = std::make_unique<Pinloom::ObsidianClipSyncService>(
-            *clipHost->sqliteRepository(),
-            obsidianClipStore.config(),
-            &app);
-    } else if (clipHost && clipHost->inMemoryRepository()) {
-        obsidianSyncService = std::make_unique<Pinloom::ObsidianClipSyncService>(
-            *clipHost->inMemoryRepository(),
-            obsidianClipStore.config(),
-            &app);
-    }
-    if (obsidianSyncService) {
-        QObject::connect(obsidianSyncService.get(),
-                         &Pinloom::ObsidianClipSyncService::errorChanged,
-                         &window,
-                         [&window](const QString &error) {
-                             if (!error.trimmed().isEmpty()) {
-                                 window.setRecentError(QStringLiteral("Obsidian Clip synchronization failed"), error);
-                             }
-                         });
-        if (obsidianClipStore.config().isEnabled() && !obsidianSyncService->start()) {
-            window.setRecentError(QStringLiteral("Obsidian Clip synchronization failed"),
-                                  obsidianSyncService->lastError());
-        }
-    }
 
     std::unique_ptr<Pinloom::PersistentClipService> persistentClipService;
     if (clipHost && clipHost->sqliteRepository()) {
-        persistentClipService = std::make_unique<Pinloom::PersistentClipService>(
-            *clipHost->sqliteRepository(), obsidianClipStore);
+        auto &clips = *clipHost->sqliteRepository();
+        if (!clips.migrateLegacySavedClips(appSettingsStore)) {
+            window.setRecentError(QStringLiteral("Saved Clip migration pending"), clips.lastError());
+        }
+        persistentClipService = std::make_unique<Pinloom::PersistentClipService>(clips);
     } else if (clipHost && clipHost->inMemoryRepository()) {
         persistentClipService = std::make_unique<Pinloom::PersistentClipService>(
-            *clipHost->inMemoryRepository(), obsidianClipStore);
+            *clipHost->inMemoryRepository());
     }
 
     const auto findPersistentClip = [&persistentClipService](const QString &clipId) -> std::optional<Pinloom::Clip> {
@@ -555,29 +495,9 @@ int main(int argc, char *argv[])
             return false;
         }
 
-        Pinloom::Clip clip;
-        Pinloom::ClipCaptureResult captured;
-        if (clipHost->sqliteRepository()) {
-            captured = clipHost->sqliteRepository()->captureText(selection.text,
-                                                                 runtimeSettings.clipCapturePolicy(),
-                                                                 selection.context.processName);
-        } else {
-            captured = clipHost->inMemoryRepository()->captureText(selection.text,
-                                                                   runtimeSettings.clipCapturePolicy(),
-                                                                   selection.context.processName);
-        }
-        if (captured.captured()) {
-            clip = captured.clip.value();
-        } else if (captured.status == Pinloom::ClipCaptureStatus::IgnoredDuplicate) {
-            const QDateTime now = QDateTime::currentDateTimeUtc();
-            clip.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
-            clip.kind = Pinloom::ClipKind::Text;
-            clip.state = Pinloom::ClipState::Saved;
-            clip.text = selection.text;
-            clip.createdAt = now;
-            clip.updatedAt = now;
-            clip.usedAt = now;
-        } else {
+        const auto captured = Pinloom::prepareTextClip(selection.text, runtimeSettings.clipCapturePolicy(),
+                                                       selection.context.processName);
+        if (!captured.captured()) {
             if (status) {
                 switch (captured.status) {
                 case Pinloom::ClipCaptureStatus::IgnoredTooLarge:
@@ -597,11 +517,11 @@ int main(int argc, char *argv[])
             return false;
         }
 
+        Pinloom::Clip clip = *captured.clip;
         clip.name = metadata.name.trimmed().isEmpty()
             ? automaticClipName(selection.text)
             : metadata.name;
         clip.tags = metadata.tags;
-        clip.sourceApp = selection.context.processName;
         clip.sourceWindowTitle = selection.context.windowTitle;
         QString error;
         if (!persistSavedClip(clip, &error)) {
@@ -766,6 +686,7 @@ int main(int argc, char *argv[])
         }
     };
     QMainWindow *commandWindowForForegroundCapture = nullptr;
+    Pinloom::PinloomCommandPanel *commandPanel = nullptr;
     Pinloom::SumatraPdfViewerAdapterOptions pdfViewerOptions;
     pdfViewerOptions.applicationLaunchSettings = applicationLaunchSettings;
     pdfViewerOptions.executablePathProvider = sumatraPdfExecutablePathProvider;
@@ -863,6 +784,7 @@ int main(int argc, char *argv[])
                      });
     const auto captureRememberedApplicationAnchor =
         [&lastForegroundContext,
+         &commandPanel,
          &commandWindowForForegroundCapture,
          &nativeAnchorCaptureAdapter,
          &pdfViewerAdapter,
@@ -876,6 +798,11 @@ int main(int argc, char *argv[])
         if (pdfViewerAdapter.supportsContext(context)) {
             if (status) *status = QStringLiteral("Capture PDF anchors in the paired SumatraPDF reader");
             return false;
+        }
+        if (Pinloom::nativeAnchorApplicationForProcess(context.processName) == Pinloom::NativeAnchorApplication::Unknown) {
+            const bool saved = commandPanel->saveInboxFromCommand(true);
+            if (status) *status = commandPanel->statusText();
+            return saved;
         }
         const Pinloom::NativeAnchorCaptureResult captured =
             nativeAnchorCaptureAdapter.captureForProcess(context.processName);
@@ -897,6 +824,15 @@ int main(int argc, char *argv[])
         return tags;
     };
     Pinloom::AnchorLibraryWindowOptions anchorLibraryOptions;
+    const auto pickFiles = [](QWidget *parent) {
+        return QFileDialog::getOpenFileNames(parent, QObject::tr("Choose files"), {}, QObject::tr("All files (*)"));
+    };
+    anchorLibraryOptions.addFilesHandler = [&commandPanel, &pickFiles](QWidget *parent) {
+        const auto files = pickFiles(parent);
+        if (files.isEmpty()) return QString{};
+        commandPanel->saveFiles(files, parent);
+        return commandPanel->statusText();
+    };
     anchorLibraryOptions.managementService = &anchorLibraryManagement;
     anchorLibraryOptions.archiveService = &anchorLibraryArchive;
     anchorLibraryOptions.repository = &repository;
@@ -1091,11 +1027,6 @@ int main(int argc, char *argv[])
         return update;
     };
     std::unique_ptr<Pinloom::AnchorLibraryWindow> anchorLibraryWindow;
-    Pinloom::LibraryRootWindowOptions libraryRootOptions;
-    libraryRootOptions.settings = &appSettingsStore;
-    libraryRootOptions.repository = &repository;
-    libraryRootOptions.fileTagsProvider = availableFileTags;
-    std::unique_ptr<Pinloom::LibraryRootWindow> libraryRootWindow;
     Pinloom::ClipLibraryWindowOptions clipLibraryOptions;
     clipLibraryOptions.settings = &appSettingsStore;
     clipLibraryOptions.clipsProvider = [&clipHost]() {
@@ -1120,19 +1051,6 @@ int main(int argc, char *argv[])
         [&permanentlyRemovePersistentClip](const QString &clipId, QString *error) {
             return permanentlyRemovePersistentClip(clipId, error);
     };
-    clipLibraryOptions.openSourceHandler = [&obsidianClipStore](const QString &clipId, QString *error) {
-        const QUrl url = obsidianClipStore.openUrlForClip(clipId, error);
-        if (!url.isValid()) {
-            return false;
-        }
-        if (!QDesktopServices::openUrl(url)) {
-            if (error && error->trimmed().isEmpty()) {
-                *error = QStringLiteral("Unable to open Obsidian Clip note");
-            }
-            return false;
-        }
-        return true;
-    };
     std::unique_ptr<Pinloom::ClipLibraryWindow> clipLibraryWindow;
 
     auto showSettingsDialog = [&]() -> bool {
@@ -1152,31 +1070,9 @@ int main(int argc, char *argv[])
                                  dataDirectoryError);
             editedSettings.dataDirectory = appDataPath;
         }
-        QString defaultRootError;
-        if (!Pinloom::configureDefaultLibraryRoot(repository,
-                                                  editedSettings.defaultLibraryRootPath,
-                                                  &defaultRootError)) {
-            Pinloom::Ui::warning(&window,
-                                 QStringLiteral("Pinloom Default Root"),
-                                 defaultRootError);
-            editedSettings.defaultLibraryRootPath = runtimeSettings.defaultLibraryRootPath;
-        } else if (libraryRootWindow) {
-            libraryRootWindow->refresh();
-        }
         runtimeSettings = editedSettings;
         Pinloom::savePinloomAppSettings(appSettingsStore, runtimeSettings);
         appSettingsStore.sync();
-        const Pinloom::ObsidianClipStoreConfig obsidianConfig = obsidianConfigForSettings(runtimeSettings);
-        obsidianClipStore.setConfig(obsidianConfig);
-        if (obsidianSyncService) {
-            obsidianSyncService->setConfig(obsidianConfig);
-            if (obsidianConfig.isEnabled()
-                && !obsidianSyncService->isRunning()
-                && !obsidianSyncService->start()) {
-                window.setRecentError(QStringLiteral("Obsidian Clip synchronization failed"),
-                                      obsidianSyncService->lastError());
-            }
-        }
         if (clipHost && clipHost->runtime()) {
             clipHost->runtime()->captureService().setPolicy(runtimeSettings.clipCapturePolicy());
             clipHost->runtime()->trayController().setCapturePaused(
@@ -1273,29 +1169,8 @@ int main(int argc, char *argv[])
         }
         return true;
     };
-    commandOptions.libraryRootHandler = [&libraryRootWindow,
-                                         &libraryRootOptions,
-                                         &window](QString *status) {
-        if (!libraryRootWindow) {
-            libraryRootWindow = std::make_unique<Pinloom::LibraryRootWindow>(libraryRootOptions);
-        }
-        libraryRootWindow->refresh();
-        if (libraryRootWindow->isMinimized()) {
-            libraryRootWindow->showNormal();
-        } else {
-            libraryRootWindow->show();
-        }
-        libraryRootWindow->raise();
-        libraryRootWindow->activateWindow();
-        window.hide();
-        if (status) {
-            *status = QStringLiteral("Opened Root Library: %1 root(s)")
-                          .arg(libraryRootWindow->rootCount());
-        }
-        return true;
-    };
     commandOptions.inboxSelectionProvider =
-        [&lastForegroundContext, &commandWindowForForegroundCapture](QString *status) -> QStringList {
+        [&lastForegroundContext, &commandWindowForForegroundCapture, &pickFiles](QString *status) -> QStringList {
         const bool useLastForegroundContext =
             commandWindowForForegroundCapture
             && commandWindowForForegroundCapture->isVisible()
@@ -1306,6 +1181,11 @@ int main(int argc, char *argv[])
                 : Pinloom::currentForegroundAppWindowContext();
         const Pinloom::ExplorerFileSelectionResult result =
             Pinloom::captureExplorerFileSelection(context);
+        if (result.filePaths.isEmpty()) {
+            const auto files = pickFiles(commandWindowForForegroundCapture);
+            if (status && files.isEmpty()) *status = QObject::tr("File selection canceled");
+            return files;
+        }
         if (status) {
             *status = result.status;
         }
@@ -1370,10 +1250,6 @@ int main(int argc, char *argv[])
                            commandOptions.anchorLibraryHandler,
                            QStringLiteral("Opened Anchor Library"),
                            QStringLiteral("Unable to open Anchor Library"));
-    registerBooleanCommand(Pinloom::PinloomCommandId::RootLibrary,
-                           commandOptions.libraryRootHandler,
-                           QStringLiteral("Opened Root Library"),
-                           QStringLiteral("Unable to open Root Library"));
     commandDispatcher.registerHandler(
         Pinloom::PinloomCommandId::Settings,
         [&showSettingsDialog](const Pinloom::PinloomCommandInvocation &) {
@@ -1587,7 +1463,6 @@ int main(int argc, char *argv[])
          &promptValueListEdit,
          &findClip,
          &saveClipMetadata,
-         &obsidianClipStore,
          &setPersistentClipState,
          &targetStillExists,
          &updateAnchorMetadata,
@@ -1607,22 +1482,6 @@ int main(int argc, char *argv[])
 
         if (!target.clipId.trimmed().isEmpty()) {
             const std::optional<Pinloom::Clip> clip = findClip(target.clipId);
-            if (actionId == QLatin1String("open_source")) {
-                QString error;
-                const QUrl url = obsidianClipStore.openUrlForClip(target.clipId, &error);
-                if (!url.isValid() || !QDesktopServices::openUrl(url)) {
-                    if (status) {
-                        *status = error.trimmed().isEmpty()
-                            ? QStringLiteral("Unable to open Obsidian Clip note")
-                            : error.trimmed();
-                    }
-                    return false;
-                }
-                if (status) {
-                    *status = QStringLiteral("Opened Saved Clip in Obsidian");
-                }
-                return true;
-            }
             if (actionId == QLatin1String("restore")) {
                 if (!clip.has_value() || clip->state != Pinloom::ClipState::Deleted) {
                     if (status) {
@@ -2577,7 +2436,7 @@ int main(int argc, char *argv[])
                          pendingClipInsertionTarget.reset();
                      });
 
-    auto *commandPanel = new Pinloom::PinloomCommandPanel(commandOptions, &window);
+    commandPanel = new Pinloom::PinloomCommandPanel(commandOptions, &window);
     window.setCentralWidget(commandPanel);
     std::unique_ptr<Pinloom::CommandService> commandService;
     std::unique_ptr<Pinloom::CommandServer> commandServer;
@@ -2589,15 +2448,12 @@ int main(int argc, char *argv[])
                 return QStringLiteral("Anchor Library has pending or active inline edits");
             if (clipLibraryWindow && clipLibraryWindow->hasPendingEdits())
                 return QStringLiteral("Clip Library has pending or active inline edits");
-            if (libraryRootWindow && libraryRootWindow->hasPendingEdits())
-                return QStringLiteral("Root Library has unsaved metadata edits");
             if (!commandPanel->pendingInboxFiles().isEmpty()) return QStringLiteral("Inbox selection is pending in the command panel");
             return {};
         };
         callbacks.refreshViews = [&] {
             if (anchorLibraryWindow) anchorLibraryWindow->refreshLibrary();
             if (clipLibraryWindow) clipLibraryWindow->refresh();
-            if (libraryRootWindow) libraryRootWindow->refresh();
             QMetaObject::invokeMethod(commandPanel, "refreshResults", Qt::DirectConnection);
         };
         callbacks.view = [&](const QJsonObject &params, bool open) -> QJsonObject {
@@ -2618,8 +2474,7 @@ int main(int argc, char *argv[])
                         : view == "trash" ? Pinloom::ClipLibraryScope::Trash : Pinloom::ClipLibraryScope::Saved);
                     clipLibraryWindow->setSearchText(params["query"].toString());
                     if (params.contains("clipId")) selected = clipLibraryWindow->selectIdentity(params["clipId"].toString());
-                } else if (view == "roots") commandOptions.libraryRootHandler(&status);
-                else {
+                } else {
                     commandPanel->setCommandText(params["query"].toString());
                     Pinloom::showCommandPanelForHotkey(window, *commandPanel);
                 }
@@ -2627,8 +2482,6 @@ int main(int argc, char *argv[])
             QJsonObject result{{"selectionFound", selected}};
             if (anchorLibraryWindow) result.insert("anchors", anchorLibraryWindow->commandViewState());
             if (clipLibraryWindow) result.insert("clips", clipLibraryWindow->commandViewState());
-            if (libraryRootWindow) result.insert("roots", QJsonObject{{"visible", libraryRootWindow->isVisible()},
-                {"count", libraryRootWindow->rootCount()}, {"pendingEdits", libraryRootWindow->hasPendingEdits()}});
             QJsonArray hits;
             for (int index = 0; index < qMin(200, commandPanel->resultCount()); ++index) {
                 const auto target = commandPanel->openTargetAt(index);

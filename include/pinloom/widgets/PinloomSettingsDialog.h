@@ -28,13 +28,8 @@ private:
 
     QLabel *sumatraPdfStatusLabel_ = nullptr;
     QLineEdit *sumatraPdfPathEdit_ = nullptr;
-    QLabel *obsidianStatusLabel_ = nullptr;
-    QLineEdit *obsidianVaultPathEdit_ = nullptr;
-    QLineEdit *obsidianArchiveDirectoryEdit_ = nullptr;
     QLineEdit *dataDirectoryEdit_ = nullptr;
     QLabel *dataDirectoryStatusLabel_ = nullptr;
-    QLineEdit *defaultLibraryRootPathEdit_ = nullptr;
-    QLabel *defaultLibraryRootStatusLabel_ = nullptr;
     QSpinBox *clipMaxTemporaryClipsSpin_ = nullptr;
     QSpinBox *clipMaxTextBytesSpin_ = nullptr;
     QSpinBox *clipTemporaryTtlSecondsSpin_ = nullptr;

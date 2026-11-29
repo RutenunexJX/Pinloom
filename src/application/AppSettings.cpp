@@ -1,5 +1,4 @@
 #include "pinloom/application/AppSettings.h"
-#include "pinloom/core/LibraryRoot.h"
 #include <QSettings>
 
 namespace Pinloom {
@@ -42,7 +41,6 @@ PinloomAppSettings pinloomDefaultAppSettings(const QString &dataDirectory)
 {
     PinloomAppSettings settings;
     settings.dataDirectory = dataDirectory.trimmed();
-    settings.defaultLibraryRootPath = defaultPinloomSyncRootPath(dataDirectory);
     settings.clipExcludedSourceApps = {
         QStringLiteral("1Password.exe"),
         QStringLiteral("Bitwarden.exe"),
@@ -57,15 +55,6 @@ PinloomAppSettings loadPinloomAppSettings(QSettings &settings, const QString &da
     PinloomAppSettings loaded = pinloomDefaultAppSettings(dataDirectory);
     loaded.sumatraPdfExecutablePath =
         settings.value(QStringLiteral("applications/sumatraPdfExecutablePath")).toString().trimmed();
-    loaded.obsidianVaultPath =
-        settings.value(QStringLiteral("obsidian/vaultPath")).toString().trimmed();
-    loaded.obsidianArchiveDirectory =
-        settings.value(QStringLiteral("obsidian/archiveDirectory"), loaded.obsidianArchiveDirectory)
-            .toString()
-            .trimmed();
-    loaded.defaultLibraryRootPath = normalizedLibraryRootPath(
-        settings.value(QStringLiteral("library/defaultRootPath"),
-                       loaded.defaultLibraryRootPath).toString());
     loaded.clipMaxTemporaryClips =
         settingsInt(settings, QStringLiteral("clip/maxTemporaryClips"), loaded.clipMaxTemporaryClips);
     loaded.clipMaxTextBytes =
@@ -92,11 +81,6 @@ void savePinloomAppSettings(QSettings &settings, const PinloomAppSettings &appSe
 {
     settings.setValue(QStringLiteral("applications/sumatraPdfExecutablePath"),
                       appSettings.sumatraPdfExecutablePath.trimmed());
-    settings.setValue(QStringLiteral("obsidian/vaultPath"), appSettings.obsidianVaultPath.trimmed());
-    settings.setValue(QStringLiteral("obsidian/archiveDirectory"),
-                      appSettings.obsidianArchiveDirectory.trimmed());
-    settings.setValue(QStringLiteral("library/defaultRootPath"),
-                      normalizedLibraryRootPath(appSettings.defaultLibraryRootPath));
     settings.setValue(QStringLiteral("clip/maxTemporaryClips"), appSettings.clipMaxTemporaryClips);
     settings.setValue(QStringLiteral("clip/maxTextBytes"), appSettings.clipMaxTextBytes);
     settings.setValue(QStringLiteral("clip/temporaryTtlSeconds"), appSettings.clipTemporaryTtlSeconds);

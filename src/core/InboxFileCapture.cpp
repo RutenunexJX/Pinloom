@@ -1,7 +1,7 @@
 #include "pinloom/core/InboxFileCapture.h"
+#include "pinloom/core/AnchorTarget.h"
 
 #include "pinloom/core/GlobalIdentity.h"
-#include "pinloom/core/LibraryRoot.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QSet>
+#include <QUuid>
 #include <algorithm>
 #include <utility>
 
@@ -152,9 +153,29 @@ bool isInboxResourceId(const QString &resourceId)
     return resourceId.startsWith(QString::fromLatin1(InboxResourcePrefix), Qt::CaseInsensitive);
 }
 
+std::optional<Resource> findFileResource(const ILibraryRepository &repository, const QString &filePath)
+{
+    const auto known = repository.findResource(inboxResourceIdForPath(filePath));
+    if (known && !known->deleted) return known;
+    const QString key = pathKeyForId(filePath);
+    if (key.isEmpty()) return std::nullopt;
+    QString activeId;
+    QString deletedId;
+    for (const auto &location : repository.resourceLocations()) {
+        const QString path = localPathFromAnchorTarget(location.location);
+        if (!QDir::isAbsolutePath(path) || pathKeyForId(path) != key) continue;
+        QString &match = location.deleted ? deletedId : activeId;
+        if (match.isEmpty() || location.resourceId < match) match = location.resourceId;
+    }
+    if (!activeId.isEmpty()) return repository.findResource(activeId);
+    if (known || deletedId.isEmpty()) return known;
+    return repository.findResource(deletedId);
+}
+
 bool isInboxResource(const Resource &resource)
 {
-    return isInboxResourceId(resource.id);
+    return isInboxResourceId(resource.id)
+        || (resource.explicitlyRetained && QDir::isAbsolutePath(localPathFromAnchorTarget(resource.location)));
 }
 
 QString defaultInboxFileName(const QString &filePath)
@@ -205,9 +226,8 @@ QString inboxFileSaveRequestError(const InboxFileSaveRequest &request)
     if (info.isDir() && request.mode != InboxFileArchiveMode::Link) {
         return QStringLiteral("Folders can only remain in their original location");
     }
-    if (request.registerAsLibraryRoot && !info.isDir()) {
-        return QStringLiteral("Only a folder can be registered as a library root");
-    }
+    if (!request.anchorName.trimmed().isEmpty() && !info.isFile())
+        return QStringLiteral("A file anchor requires a regular file");
     if (request.mode != InboxFileArchiveMode::Link
         && managedInboxFilePath(normalizedPath, request.managedLibraryDirectory).isEmpty()) {
         return QStringLiteral("A managed Pinloom library directory is required");
@@ -220,16 +240,37 @@ Resource preparedInboxResource(const std::optional<Resource> &existing,
                                const InboxFileSaveRequest &request, const QString &storedPath)
 {
     Resource resource = existing.value_or(Resource{});
-    resource.id = inboxResourceIdForPath(storedPath);
-    resource.kind = resourceKindForPath(QFileInfo(storedPath));
-    resource.location = storedPath;
+    if (!existing) {
+        resource.id = inboxResourceIdForPath(storedPath);
+        resource.kind = resourceKindForPath(QFileInfo(storedPath));
+        resource.location = storedPath;
+    }
     if (!request.name.trimmed().isEmpty()) resource.title = request.name;
     else if (resource.title.trimmed().isEmpty()) resource.title = defaultInboxFileName(storedPath);
     appendRequestedIdentityValues(resource.aliases, request.aliases);
     for (const QString &tag : cleanedValues(request.tags, true)) appendUniqueValue(resource.tags, tag);
-    resource.content.clear();
-    if (!request.registerAsLibraryRoot) resource.explicitlyRetained = true;
+    resource.explicitlyRetained = true;
     resource.updatedAt = QDateTime::currentDateTimeUtc();
+    const QString anchorName = request.anchorName.trimmed();
+    if (!anchorName.isEmpty()) {
+        const auto alreadySaved = std::any_of(resource.anchors.cbegin(), resource.anchors.cend(),
+            [&](const Anchor &anchor) {
+                return !anchor.deleted && anchor.locatorType == QStringLiteral("file.open")
+                    && normalizedGlobalIdentity(anchor.name) == normalizedGlobalIdentity(anchorName)
+                    && samePath(anchor.targetFile.isEmpty() ? resource.location : anchor.targetFile, storedPath);
+            });
+        if (!alreadySaved) {
+            Anchor anchor;
+            anchor.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+            anchor.name = anchorName;
+            anchor.targetApp = QStringLiteral("System");
+            anchor.targetFile = storedPath;
+            anchor.locatorType = QStringLiteral("file.open");
+            anchor.locatorJson = QStringLiteral("{\"type\":\"file.open\"}");
+            anchor.createdAt = anchor.updatedAt = resource.updatedAt;
+            resource.anchors.append(anchor);
+        }
+    }
     return resource;
 }
 
@@ -243,11 +284,16 @@ InboxFileSaveResult saveInboxFile(ILibraryRepository &repository, const InboxFil
     }
 
     const QString sourcePath = normalizedInboxFilePath(request.filePath);
-    QString storedPath = sourcePath;
+    const QString storedPath = request.mode == InboxFileArchiveMode::Link
+        ? sourcePath : managedInboxFilePath(sourcePath, request.managedLibraryDirectory);
+    const auto existing = findFileResource(repository, storedPath);
+    if (existing && existing->deleted) {
+        result.status = QStringLiteral("Restore this file from Trash before editing it");
+        return result;
+    }
     bool copiedFile = false;
     bool movedFile = false;
     if (request.mode != InboxFileArchiveMode::Link) {
-        storedPath = managedInboxFilePath(sourcePath, request.managedLibraryDirectory);
         if (!samePath(sourcePath, storedPath)) {
             const QFileInfo destinationInfo(storedPath);
             if (!QDir().mkpath(destinationInfo.absolutePath())) {
@@ -274,13 +320,6 @@ InboxFileSaveResult saveInboxFile(ILibraryRepository &repository, const InboxFil
         }
     }
 
-    const QString resourceId = inboxResourceIdForPath(storedPath);
-    if (resourceId.isEmpty()) {
-        result.status = QStringLiteral("Inbox file path is required");
-        return result;
-    }
-
-    const std::optional<Resource> existing = repository.findResource(resourceId);
     const Resource resource = preparedInboxResource(existing, request, storedPath);
 
     LibraryBatchMutation mutation;
@@ -298,51 +337,6 @@ InboxFileSaveResult saveInboxFile(ILibraryRepository &repository, const InboxFil
         return result;
     }
 
-    if (request.registerAsLibraryRoot) {
-        LibraryRoot root = makeLibraryRootForPath(storedPath);
-        root.enabled = true;
-        const QStringList requestedIgnores = cleanedValues(request.ignoredDirectoryNames);
-        for (const LibraryRoot &existingRoot : repository.libraryRoots()) {
-            if (!samePath(existingRoot.path, storedPath)) {
-                continue;
-            }
-            root.syncRoot = existingRoot.syncRoot;
-            if (request.name.trimmed().isEmpty()
-                && !existingRoot.displayName.trimmed().isEmpty()) {
-                root.displayName = existingRoot.displayName;
-            }
-            for (const QString &ignored : existingRoot.ignoredDirectoryNames) {
-                appendUniqueValue(root.ignoredDirectoryNames, ignored);
-            }
-            break;
-        }
-        if (!request.name.trimmed().isEmpty()) {
-            root.displayName = request.name;
-        }
-        for (const QString &ignored : requestedIgnores) {
-            appendUniqueValue(root.ignoredDirectoryNames, ignored);
-        }
-        if (root.syncRoot) {
-            appendUniqueValue(root.ignoredDirectoryNames, QStringLiteral("_PinloomData"));
-        }
-        if (!repository.upsertLibraryRoot(root)) {
-            LibraryBatchMutation rollback;
-            if (existing.has_value()) {
-                rollback.upserts = {existing.value()};
-            } else {
-                rollback.permanentlyDeleteResourceIds = {resource.id};
-            }
-            repository.applyBatch(rollback);
-            if (copiedFile) {
-                QFile::remove(storedPath);
-            } else if (movedFile) {
-                moveFileWithFallback(storedPath, sourcePath);
-            }
-            result.status = QStringLiteral("Unable to register the library root");
-            return result;
-        }
-    }
-
     result.ok = true;
     result.resourceId = resource.id;
     result.filePath = resource.location;
@@ -350,9 +344,7 @@ InboxFileSaveResult saveInboxFile(ILibraryRepository &repository, const InboxFil
     result.saveStatus = existing.has_value() ? InboxFileSaveStatus::Updated : InboxFileSaveStatus::Created;
     result.status = existing.has_value()
         ? QStringLiteral("Updated Inbox item \"%1\"").arg(resource.title)
-        : (request.registerAsLibraryRoot
-               ? QStringLiteral("Registered library root \"%1\"").arg(resource.title)
-               : QStringLiteral("Saved Inbox item \"%1\"").arg(resource.title));
+        : QStringLiteral("Saved Inbox item \"%1\"").arg(resource.title);
     return result;
 }
 

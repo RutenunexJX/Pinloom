@@ -1,7 +1,11 @@
 #include "pinloom/clip/ClipInsertionService.h"
 #include "pinloom/clip/ClipboardCaptureService.h"
 
+#include "pinloom/clip/PersistentClipService.h"
 #include <QClipboard>
+#include <QTemporaryDir>
+#include <QScopeGuard>
+#include <string>
 #include <QGuiApplication>
 #include <QTest>
 #include <cstdio>
@@ -19,10 +23,48 @@ using namespace Pinloom;
 class ClipboardPlatformTest : public QObject {
     Q_OBJECT
 private slots:
+    void pastesEditedSqliteBodyIntoNativeEdit();
     void restoresBurstAndHonorsOtherWriter();
     void checksRevisionInsideNativeLock();
     void suppressesCaptureOfOwnNativeWrites();
 };
+
+void ClipboardPlatformTest::pastesEditedSqliteBodyIntoNativeEdit()
+{
+    QTemporaryDir dir;
+    SqliteClipRepository repository;
+    QVERIFY(repository.open(dir.filePath("clips.sqlite3")));
+    QVERIFY(repository.initialize());
+    PersistentClipService saved(repository);
+    Clip clip;
+    clip.id = "native-insertion";
+    clip.name = "Insert fixture";
+    clip.text = "initial value";
+    QVERIFY(saved.saveClip(clip));
+    HWND edit = CreateWindowExW(0, L"EDIT", L"", WS_POPUP | ES_MULTILINE,
+                                0, 0, 240, 120, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    QVERIFY(edit);
+    const auto close = qScopeGuard([edit] { DestroyWindow(edit); });
+    QtClipboardTextAccessor clipboard;
+    ClipInsertionService insertion(&clipboard, repository, [edit] {
+        SendMessageW(edit, WM_PASTE, 0, 0);
+        return true;
+    });
+    const auto targetText = [edit] {
+        std::wstring text(GetWindowTextLengthW(edit) + 1, L'\0');
+        const int length = GetWindowTextW(edit, text.data(), static_cast<int>(text.size()));
+        return QString::fromWCharArray(text.data(), length).replace("\r\n", "\n");
+    };
+    QVERIFY(insertion.insertClip(clip.id).inserted());
+    QCOMPARE(targetText(), clip.text);
+    clip = *saved.findClip(clip.id);
+    clip.text = QStringLiteral("第一行\n  second line\n");
+    QVERIFY(saved.saveClip(clip));
+    SendMessageW(edit, EM_SETSEL, 0, -1);
+    QVERIFY(insertion.insertClip(clip.id).inserted());
+    QCOMPARE(targetText(), clip.text);
+    QVERIFY(saved.findClip(clip.id)->usedAt.isValid());
+}
 
 void ClipboardPlatformTest::restoresBurstAndHonorsOtherWriter()
 {

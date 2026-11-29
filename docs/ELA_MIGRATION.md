@@ -31,8 +31,8 @@ outside this release's scope.
 
 | Surface | Control ownership | Preserved behavior |
 | --- | --- | --- |
-| Command/main navigation | ElaNavigationBar flyout, tool buttons, search input | All/Anchor/Clip/Inbox/Library/Roots, existing dispatcher routes, keyboard selection, Escape, compact launcher |
-| Anchor/Clip/Root Library | Ela filters, search, action buttons, context menus | Models, delegates, scopes, tags, editing, trash, restore, source opening |
+| Command/main navigation | ElaNavigationBar flyout, tool buttons, search input | All/Anchor/Clip/Inbox/Library, existing dispatcher routes, keyboard selection, Escape, compact launcher |
+| Anchor/Clip Library | Ela filters, search, action buttons, context menus | Models, delegates, scopes, tags, editing, trash, restore, source opening |
 | Capture/edit/diagnostics dialogs | ElaAppBar composed with Qt dialogs, Ela inputs/actions | Accept/reject/default/Escape, validation, focus restoration |
 | Settings/manual PDF entry | Ela inputs/actions, settings cards and immediate drawers | Settings serialization, collapsed values, native file browsing, locator validation, scrollable advanced fields |
 | Text/Clip/capture/diagnostic previews | Ela plain-text editors and scrollbars | Complete text, read-only/copy, wrapping, technical font, target-line highlighting, Qt text accessibility |
@@ -160,7 +160,7 @@ baseline through a previously installed stylesheet proxy.
 128 fixture PNGs are generated under `build-ela-release/ui-preview/<theme>-<scale>/`:
 `command`, `controls`, `clips`, `anchors`, `settings`, `settings-clipboard`,
 `anchor-capture`, `clip-capture`, `extended-controls`, `navigation`, `tag-picker`,
-`roots`, `notification`, `tooltip`, `settings-advanced`, and `manual-advanced`.
+`notification`, `tooltip`, `settings-advanced`, and `manual-advanced`.
 The Windows offscreen font loader uses the
 local Windows font directory; renderer fixtures explicitly select Segoe UI.
 No system font is copied or redistributed. An initial fontless offscreen run
@@ -207,7 +207,7 @@ them to the pinned reference instead.
 - Dialogs: headers/sources for `AnchorCaptureDialog`, `ClipCaptureDialog`,
   `ManualPdfAnchorDialog`, `PinloomSettingsDialog`, and `TextPreviewDialog`.
 - Surfaces: headers/sources for `AnchorLibraryWindow`, `ClipLibraryWindow`,
-  `LibraryRootWindow`, `PinloomCommandPanel`, `PinloomMainWindow`, `PinloomPanel`;
+  `PinloomCommandPanel`, `PinloomMainWindow`, `PinloomPanel`;
   `ClipTrayPresenter.cpp`, `AnchorLocatorPreviewWidget.cpp`, and the existing UI
   prompt sites in `src/app/main.cpp`.
 - Tests: `ela_controls_test.cpp`, `suiteui_controls_test.cpp`,

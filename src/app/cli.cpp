@@ -1,9 +1,9 @@
 #include "pinloom/application/AppSettings.h"
+#include "pinloom/application/DeskGridPdfTarget.h"
 #include "pinloom/application/CommandService.h"
 #include "pinloom/application/CommandTransport.h"
 #include "pinloom/core/AppDataDirectory.h"
 #include "pinloom/core/SqliteLibraryRepository.h"
-#include "pinloom/clip/ObsidianClipStore.h"
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
@@ -67,7 +67,8 @@ int main(int argc, char **argv)
             {"captureFeatures", QJsonArray{"rectangle", "text-anchor"}},
             {"appPath", QDir(QCoreApplication::applicationDirPath()).filePath("pinloom_app.exe")}}}});
     }
-    if (arguments.size() != 1 || parser.value("library").trimmed().isEmpty())
+    const bool deskGrid = arguments.size() == 1 && arguments[0] == "deskgrid.resolve-pdf";
+    if (arguments.size() != 1 || (!deskGrid && parser.value("library").trimmed().isEmpty()))
         return output(Pinloom::commandError("invalid_argument", "Exactly one method and --library are required; use --help", 2));
     bool timeoutOk = false;
     const int timeout = parser.value("timeout").toInt(&timeoutOk);
@@ -89,6 +90,12 @@ int main(int argc, char **argv)
         if (error.error != QJsonParseError::NoError || !document.isObject())
             return output(Pinloom::commandError("invalid_json", "Expected a UTF-8 JSON object: " + error.errorString(), 2));
         params = document.object();
+    }
+    if (deskGrid) {
+        QSettings settings;
+        const auto fallback = Pinloom::configuredAppDataDirectory(settings,
+            QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
+        return output(Pinloom::resolveDeskGridPdfTarget(params, fallback));
     }
     if (parser.isSet("if-version")) params.insert("ifVersion", parser.value("if-version"));
     if (parser.isSet("dry-run")) params.insert("dryRun", true);
@@ -149,9 +156,11 @@ int main(int argc, char **argv)
     QSettings &settings = QFileInfo::exists(profile.fileName()) ||
         Pinloom::libraryCommandEndpoint(configuredDefault) != Pinloom::libraryCommandEndpoint(path)
         ? profile : defaultSettings;
-    const auto config = Pinloom::loadPinloomAppSettings(settings, path);
-    Pinloom::ObsidianClipStore store({config.obsidianVaultPath, config.obsidianArchiveDirectory});
-    Pinloom::PersistentClipService clips(clipRepository, store);
+    if (!clipRepository.migrateLegacySavedClips(settings)) {
+        const QByteArray detail = clipRepository.lastError().toUtf8();
+        std::fprintf(stderr, "Saved Clip migration pending: %s\n", detail.constData());
+    }
+    Pinloom::PersistentClipService clips(clipRepository);
     Pinloom::CommandService service(library, clipRepository, clips, path);
     return output(service.execute(request));
 }

@@ -4,7 +4,7 @@ namespace Pinloom {
 
 int Schema::currentVersion()
 {
-    return 16;
+    return 17;
 }
 
 QStringList Schema::sqliteFts5Draft()
@@ -35,15 +35,6 @@ QStringList Schema::sqliteFts5Draft()
                        "alias TEXT NOT NULL,"
                        "PRIMARY KEY (resource_id, alias),"
                        "FOREIGN KEY (resource_id) REFERENCES resources(id) ON DELETE CASCADE"
-                       ");"),
-        QStringLiteral("CREATE TABLE IF NOT EXISTS library_roots ("
-                       "id TEXT PRIMARY KEY,"
-                       "path TEXT NOT NULL UNIQUE,"
-                       "display_name TEXT NOT NULL,"
-                       "enabled INTEGER NOT NULL DEFAULT 1,"
-                       "sync_root INTEGER NOT NULL DEFAULT 0,"
-                       "ignored_directory_names TEXT,"
-                       "updated_at TEXT"
                        ");"),
         QStringLiteral("CREATE TABLE IF NOT EXISTS anchors ("
                        "resource_id TEXT NOT NULL,"

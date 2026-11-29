@@ -1,4 +1,5 @@
 #include "pinloom/core/SqliteLibraryRepository.h"
+#include <QScopeGuard>
 
 #include "pinloom/core/AnchorLocator.h"
 #include "pinloom/core/ResourceNormalization.h"
@@ -632,6 +633,54 @@ bool SqliteLibraryRepository::open(const QString &path, const QString &identityR
         && attachGlobalIdentityRegistry();
 }
 
+std::optional<SqliteLibraryRepository::AnchorTargetRecord> SqliteLibraryRepository::readActiveAnchorTarget(
+    const QString &databasePath, const QString &anchorId, const QString &resourceId, QString &error)
+{
+    error.clear();
+    if (!QFileInfo(databasePath).isFile()) {
+        error = QStringLiteral("The Pinloom library database is missing.");
+        return std::nullopt;
+    }
+    const auto connection = QUuid::createUuid().toString(QUuid::Id128);
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY;QSQLITE_BUSY_TIMEOUT=1500"));
+    db.setDatabaseName(databasePath);
+    if (!db.open()) {
+        error = db.lastError().text();
+        return std::nullopt;
+    }
+    QSqlQuery query(db);
+    QString sql = QStringLiteral("SELECT r.id,r.location,a.target_file,a.target_uri,a.locator_type,a.locator_json "
+                                 "FROM anchors a JOIN resources r ON r.id=a.resource_id "
+                                 "WHERE a.id=? AND a.deleted=0 AND r.deleted=0");
+    if (!resourceId.isEmpty()) sql += QStringLiteral(" AND r.id=?");
+    query.prepare(sql + QStringLiteral(" LIMIT 2"));
+    query.addBindValue(anchorId);
+    if (!resourceId.isEmpty()) query.addBindValue(resourceId);
+    if (!query.exec()) {
+        error = query.lastError().text();
+        return std::nullopt;
+    }
+    if (!query.next()) {
+        error = QStringLiteral("The PDF anchor is missing, in the recycle bin, or belongs to another resource.");
+        return std::nullopt;
+    }
+    AnchorTargetRecord result;
+    result.resourceId = query.value(0).toString();
+    result.location = query.value(1).toString();
+    result.anchor.id = anchorId;
+    result.anchor.targetFile = query.value(2).toString();
+    result.anchor.targetUri = query.value(3).toString();
+    result.anchor.locatorType = query.value(4).toString();
+    result.anchor.locatorJson = query.value(5).toString();
+    if (query.next()) {
+        error = QStringLiteral("This anchor ID occurs in multiple resources. Include resourceId.");
+        return std::nullopt;
+    }
+    return result;
+}
+
 bool SqliteLibraryRepository::initialize()
 {
     if (!isOpen()) {
@@ -672,11 +721,6 @@ bool SqliteLibraryRepository::initialize()
         return false;
     }
 
-    if (!ensureLibraryRootColumns()) {
-        rollbackTransaction();
-        return false;
-    }
-
     if (!migrateCanonicalAnchorSchema()) {
         rollbackTransaction();
         return false;
@@ -694,7 +738,8 @@ bool SqliteLibraryRepository::initialize()
         return false;
     }
 
-    if (!execute(QStringLiteral("DROP TABLE IF EXISTS resource_relations"))) {
+    if (!execute(QStringLiteral("DROP TABLE IF EXISTS resource_relations"))
+        || (currentSchemaVersion < 17 && !execute(QStringLiteral("DROP TABLE IF EXISTS library_roots")))) {
         rollbackTransaction();
         return false;
     }
@@ -719,7 +764,8 @@ bool SqliteLibraryRepository::initialize()
         || !recordMigration(13, QStringLiteral("lifecycle_search_index"))
         || !recordMigration(14, QStringLiteral("library_roots_and_managed_items"))
         || !recordMigration(15, QStringLiteral("explicit_anchor_library_retention"))
-        || !recordMigration(16, QStringLiteral("global_name_alias_identity_registry"))) {
+        || !recordMigration(16, QStringLiteral("global_name_alias_identity_registry"))
+        || !recordMigration(17, QStringLiteral("retire_registered_roots"))) {
         rollbackTransaction();
         return false;
     }
@@ -1497,113 +1543,6 @@ bool SqliteLibraryRepository::applyBatch(const LibraryBatchMutation &mutation)
     return true;
 }
 
-bool SqliteLibraryRepository::upsertLibraryRoot(const LibraryRoot &root)
-{
-    if (!isOpen()) {
-        setLastError(QStringLiteral("Database is not open"));
-        return false;
-    }
-    LibraryRoot stored = root;
-    stored.path = normalizedLibraryRootPath(root.path);
-    if (stored.id.trimmed().isEmpty()) {
-        stored.id = libraryRootIdForPath(stored.path);
-    }
-    if (stored.id.isEmpty() || stored.path.isEmpty()) {
-        setLastError(QStringLiteral("Library root id and path are required"));
-        return false;
-    }
-    if (stored.displayName.trimmed().isEmpty()) {
-        stored.displayName = QFileInfo(stored.path).fileName();
-    }
-    if (!stored.updatedAt.isValid()) {
-        stored.updatedAt = QDateTime::currentDateTimeUtc();
-    }
-
-    QSqlQuery query(database_);
-    query.prepare(QStringLiteral(
-        "INSERT INTO library_roots(id, path, display_name, enabled, sync_root, "
-        "ignored_directory_names, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) "
-        "ON CONFLICT(path) DO UPDATE SET id = excluded.id, path = excluded.path, "
-        "display_name = excluded.display_name, enabled = excluded.enabled, "
-        "sync_root = excluded.sync_root, ignored_directory_names = excluded.ignored_directory_names, "
-        "updated_at = excluded.updated_at"));
-    query.addBindValue(stored.id);
-    query.addBindValue(stored.path);
-    query.addBindValue(stored.displayName);
-    query.addBindValue(stored.enabled ? 1 : 0);
-    query.addBindValue(stored.syncRoot ? 1 : 0);
-    query.addBindValue(stored.ignoredDirectoryNames.join(QLatin1Char('\n')));
-    query.addBindValue(stored.updatedAt.toUTC().toString(Qt::ISODate));
-    if (!query.exec()) {
-        setLastError(query.lastError().text());
-        return false;
-    }
-    notifyChange(LibraryChangeKind::Content);
-    return true;
-}
-
-QList<LibraryRoot> SqliteLibraryRepository::libraryRoots() const
-{
-    QList<LibraryRoot> roots;
-    if (!isOpen()) {
-        setLastError(QStringLiteral("Database is not open"));
-        return roots;
-    }
-    QSqlQuery query(database_);
-    if (!query.exec(QStringLiteral(
-            "SELECT id, path, display_name, enabled, sync_root, ignored_directory_names, updated_at "
-            "FROM library_roots ORDER BY sync_root DESC, lower(display_name), lower(path)"))) {
-        setLastError(query.lastError().text());
-        return roots;
-    }
-    while (query.next()) {
-        roots.append(hydrateLibraryRoot(query));
-    }
-    return roots;
-}
-
-std::optional<LibraryRoot> SqliteLibraryRepository::findLibraryRoot(const QString &id) const
-{
-    if (!isOpen()) {
-        setLastError(QStringLiteral("Database is not open"));
-        return std::nullopt;
-    }
-    QSqlQuery query(database_);
-    query.prepare(QStringLiteral(
-        "SELECT id, path, display_name, enabled, sync_root, ignored_directory_names, updated_at "
-        "FROM library_roots WHERE id = ?"));
-    query.addBindValue(id.trimmed());
-    if (!query.exec()) {
-        setLastError(query.lastError().text());
-        return std::nullopt;
-    }
-    return query.next() ? std::optional<LibraryRoot>(hydrateLibraryRoot(query)) : std::nullopt;
-}
-
-bool SqliteLibraryRepository::removeLibraryRoot(const QString &id)
-{
-    const std::optional<LibraryRoot> root = findLibraryRoot(id);
-    if (!root.has_value()) {
-        setLastError(QStringLiteral("Library root not found"));
-        return false;
-    }
-    if (root->syncRoot) {
-        setLastError(QStringLiteral("The default sync root cannot be removed"));
-        return false;
-    }
-    QSqlQuery query(database_);
-    query.prepare(QStringLiteral("DELETE FROM library_roots WHERE id = ?"));
-    query.addBindValue(id.trimmed());
-    if (!query.exec() || query.numRowsAffected() <= 0) {
-        setLastError(query.lastError().text().trimmed().isEmpty()
-                         ? QStringLiteral("Unable to remove library root")
-                         : query.lastError().text());
-        return false;
-    }
-    notifyChange(LibraryChangeKind::Content);
-    return true;
-}
-
 bool SqliteLibraryRepository::recordResourceOpen(const QString &resourceId)
 {
     if (!isOpen()) {
@@ -2176,40 +2115,6 @@ bool SqliteLibraryRepository::ensureResourceRetentionColumn()
     return hasRetentionColumn
         || execute(QStringLiteral(
             "ALTER TABLE resources ADD COLUMN explicitly_retained INTEGER NOT NULL DEFAULT 0"));
-}
-
-bool SqliteLibraryRepository::ensureLibraryRootColumns()
-{
-    QSqlQuery query(database_);
-    if (!query.exec(QStringLiteral("PRAGMA table_info(library_roots)"))) {
-        setLastError(query.lastError().text());
-        return false;
-    }
-    QStringList columns;
-    while (query.next()) {
-        columns.append(query.value(1).toString());
-    }
-    if (columns.isEmpty()) {
-        setLastError(QStringLiteral("Library root table is unavailable"));
-        return false;
-    }
-    struct ColumnDefinition {
-        QString name;
-        QString definition;
-    };
-    const QList<ColumnDefinition> requiredColumns = {
-        {QStringLiteral("sync_root"), QStringLiteral("INTEGER NOT NULL DEFAULT 0")},
-        {QStringLiteral("ignored_directory_names"), QStringLiteral("TEXT")},
-        {QStringLiteral("updated_at"), QStringLiteral("TEXT")},
-    };
-    for (const ColumnDefinition &column : requiredColumns) {
-        if (!columns.contains(column.name)
-            && !execute(QStringLiteral("ALTER TABLE library_roots ADD COLUMN %1 %2")
-                            .arg(column.name, column.definition))) {
-            return false;
-        }
-    }
-    return true;
 }
 
 bool SqliteLibraryRepository::migrateCanonicalAnchorSchema()
@@ -2944,20 +2849,6 @@ Resource SqliteLibraryRepository::hydrateResource(const QString &id, SqliteSearc
     resource.anchors = readAnchors(id);
 
     return normalizedResource(resource);
-}
-
-LibraryRoot SqliteLibraryRepository::hydrateLibraryRoot(QSqlQuery &query) const
-{
-    LibraryRoot root;
-    root.id = query.value(0).toString();
-    root.path = normalizedLibraryRootPath(query.value(1).toString());
-    root.displayName = query.value(2).toString();
-    root.enabled = query.value(3).toInt() != 0;
-    root.syncRoot = query.value(4).toInt() != 0;
-    root.ignoredDirectoryNames =
-        query.value(5).toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-    root.updatedAt = QDateTime::fromString(query.value(6).toString(), Qt::ISODate);
-    return root;
 }
 
 ResourceUsage SqliteLibraryRepository::hydrateResourceUsage(QSqlQuery &query) const

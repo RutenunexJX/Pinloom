@@ -1,7 +1,6 @@
 #pragma once
 
 #include "pinloom/core/AnchorLocator.h"
-#include "pinloom/core/LibraryRoot.h"
 #include "pinloom/core/Resource.h"
 #include "pinloom/core/ResourceUsage.h"
 
@@ -42,30 +41,14 @@ inline bool shouldProvideAnchorLibraryResource(const Resource &resource,
         || hasAnchorLibraryUserMarker(resource, usage);
 }
 
-inline bool resourceBacksLibraryRoot(const Resource &resource,
-                                     const QList<LibraryRoot> &roots)
-{
-    const QString resourcePath = normalizedLibraryRootPath(resource.location);
-    if (resourcePath.isEmpty()) {
-        return false;
-    }
-    return std::any_of(roots.cbegin(), roots.cend(),
-                       [&resourcePath](const LibraryRoot &root) {
-                           return normalizedLibraryRootPath(root.path)
-                                      .compare(resourcePath, Qt::CaseInsensitive) == 0;
-                       });
-}
-
 inline bool shouldCleanupAnchorLibraryResource(const Resource &resource,
-                                               const ResourceUsage &usage,
-                                               const QList<LibraryRoot> &roots)
+                                               const ResourceUsage &usage)
 {
     return resource.anchors.isEmpty()
         && resource.aliases.isEmpty()
         && resource.tags.isEmpty()
         && !usage.pinned
-        && !resource.explicitlyRetained
-        && !resourceBacksLibraryRoot(resource, roots);
+        && !resource.explicitlyRetained;
 }
 
 } // namespace Pinloom

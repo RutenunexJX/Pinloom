@@ -1,6 +1,7 @@
 #include "pinloom/widgets/PinloomOpenService.h"
 
 #include "pinloom/core/AnchorLocator.h"
+#include "pinloom/core/AnchorTarget.h"
 #include "pinloom/core/InboxFileCapture.h"
 #include "pinloom/widgets/TextPreviewDialog.h"
 
@@ -89,7 +90,11 @@ bool PinloomOpenService::open(const PinloomOpenTarget &target,
         return true;
     }
 
-    if (target.location.trimmed().isEmpty()) {
+    const bool wholeFile = target.anchor && anchorLocatorType(*target.anchor) == QLatin1String("file.open");
+    const QString location = wholeFile
+        ? localPathFromAnchorTarget(resolveAnchorTarget(*target.anchor, {}, target.location).value)
+        : target.location;
+    if (location.trimmed().isEmpty()) {
         setStatus(QStringLiteral("No resource selected"));
         return false;
     }
@@ -98,28 +103,19 @@ bool PinloomOpenService::open(const PinloomOpenTarget &target,
         setStatus(QStringLiteral("Opened target"));
         return true;
     }
-    if (target.anchor.has_value() && isExcelAnchor(target.anchor.value())) {
-        return openExcel(target);
-    }
-    if (target.anchor.has_value() && isVisioAnchor(target.anchor.value())) {
-        return openVisio(target);
-    }
-    if (target.anchor.has_value() && isWordAnchor(target.anchor.value())) {
-        return openWord(target);
-    }
-    if (target.anchor.has_value() && isPowerPointAnchor(target.anchor.value())) {
-        return openPowerPoint(target);
-    }
-    if (target.anchor.has_value()
-        && ((options_.pdfViewerAdapter
-             && options_.pdfViewerAdapter->supportsAnchor(target.anchor.value()))
-            || target.resourceKind == ResourceKind::Pdf)) {
-        return openPdf(target, dialogParent);
+    if (target.anchor && !wholeFile) {
+        const Anchor &anchor = *target.anchor;
+        if (isExcelAnchor(anchor)) return openExcel(target);
+        if (isVisioAnchor(anchor)) return openVisio(target);
+        if (isWordAnchor(anchor)) return openWord(target);
+        if (isPowerPointAnchor(anchor)) return openPowerPoint(target);
+        if ((options_.pdfViewerAdapter && options_.pdfViewerAdapter->supportsAnchor(anchor))
+            || target.resourceKind == ResourceKind::Pdf) {
+            return openPdf(target, dialogParent);
+        }
     }
 
-    const int anchorLine = target.anchor.has_value()
-        ? anchorLocatorLine(target.anchor.value())
-        : -1;
+    const int anchorLine = target.anchor && !wholeFile ? anchorLocatorLine(*target.anchor) : -1;
     if (anchorLine > 0) {
         auto *preview = new TextPreviewDialog(target.location, anchorLine, dialogParent);
         if (!preview->load()) {
@@ -145,23 +141,23 @@ bool PinloomOpenService::open(const PinloomOpenTarget &target,
         return true;
     }
 
-    if (isInboxResourceId(target.resourceId)) {
-        const QFileInfo fileInfo(target.location);
+    if (wholeFile || isInboxResourceId(target.resourceId)) {
+        const QFileInfo fileInfo(location);
         if (!fileInfo.exists() || !fileInfo.isFile()) {
-            setStatus(QStringLiteral("Inbox file no longer exists: %1")
-                          .arg(target.location));
+            setStatus((wholeFile ? QStringLiteral("File no longer exists: %1")
+                                 : QStringLiteral("Inbox file no longer exists: %1")).arg(location));
             return false;
         }
     }
 
-    QUrl targetUrl = urlForLocation(target.location);
+    QUrl targetUrl = urlForLocation(location);
     if (target.anchor.has_value()
         && anchorLocatorType(target.anchor.value())
                == QLatin1String("url.fragment")) {
         targetUrl.setFragment(anchorLocatorFragment(target.anchor.value()));
     }
     if (!QDesktopServices::openUrl(targetUrl)) {
-        setStatus(QStringLiteral("Unable to open %1").arg(target.location));
+        setStatus(QStringLiteral("Unable to open %1").arg(location));
         return false;
     }
     recordOpen(target);

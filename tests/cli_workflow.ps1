@@ -102,14 +102,21 @@ try {
     Assert-True ($history.result.items.Count -eq 0) 'Isolated profile unexpectedly captured clipboard history'
     $state = Invoke-Pinloom 'session.status'
     $prune = Invoke-Pinloom 'history.prune' @{keep=10; ttlSeconds=3600; ifVersion=$state.result.version}
-    $inbox = Invoke-Pinloom 'inbox.add' @{path=$sample; name='已选文件'; mode='link'; ifVersion='absent'; pinned=$true}
+    $arbitraryPath = Join-Path $work 'arbitrary.custom-format'
+    [IO.File]::WriteAllBytes($arbitraryPath, [byte[]](0, 128, 255))
+    $inbox = Invoke-Pinloom 'inbox.add' @{path=$arbitraryPath; aliases=@('file nickname'); tags=@('arbitrary'); anchorName='Whole sample'; name='已选文件'; mode='link'; ifVersion='absent'; pinned=$true}
     Assert-True $inbox.result.pinned 'Inbox pin was not persisted atomically'
-    $root = Invoke-Pinloom 'root.register' @{path=$work; displayName='样例目录'; ignoredDirectoryNames=@('ignored'); ifVersion='absent'}
-    $rootFiles = Invoke-Pinloom 'root.files' @{id=$root.result.id; limit=50}
-    Assert-True ($rootFiles.result.items.name -contains '例子 文件.sv') 'Registered root browsing missed the sample'
-    $escaped = Invoke-Pinloom 'root.files' @{id=$root.result.id; relativePath='..'} 4
-    $scoped = Invoke-Pinloom 'root.query' @{id=$root.result.id; query='已选文件'}
-    Assert-True ($scoped.result.items.resourceId -contains $inbox.result.id) 'Registered-root query missed the Inbox file'
+    $fileAnchor = $inbox.result.anchors[0]
+    Assert-True ($fileAnchor.locatorType -eq 'file.open') 'Whole-file anchor missing'
+    if ($WithGui) {
+        $marked = Invoke-Pinloom 'view.open' @{view='anchors'; resourceId=$inbox.result.id; anchorId=$fileAnchor.id}
+        Assert-True $marked.result.selectionFound 'Whole-file anchor could not be selected in Anchor Library'
+        Assert-True ($marked.result.anchors.anchors.name -contains 'Whole sample') 'Whole-file anchor missing from the displayed rows'
+    }
+    foreach ($query in @('file nickname', '#arbitrary', 'Whole sample')) {
+        $matches = Invoke-Pinloom 'search' @{query=$query}
+        Assert-True ($matches.result.items.resourceId -contains $inbox.result.id) "File missing for $query"
+    }
     $archive = Join-Path $work '导出 资料.json'
     $exported = Invoke-Pinloom 'library.export' @{path=$archive}
     $state = Invoke-Pinloom 'session.status'

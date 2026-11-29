@@ -2,7 +2,6 @@
 #include "pinloom/core/SqliteLibraryRepository.h"
 #include "pinloom/application/CommandService.h"
 #include "pinloom/application/CommandTransport.h"
-#include "pinloom/clip/ObsidianClipStore.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -67,28 +66,93 @@ private slots:
             }
         }
         QVERIFY(found);
+        QVERIFY(locatorTypes.contains(QStringLiteral("file.open")));
+        for (const auto &value : capabilities["methods"].toArray())
+            QVERIFY(!value.toObject()["method"].toString().startsWith("root."));
         call(path, "library.init");
+        call(path, "root.list", {}, 2);
         call(path, "capture.status", {{"captureId", "00000000-0000-0000-0000-000000000001"}}, 3);
     }
-    void configuredObsidianArchiveUsesSharedPersistence()
+    void savesAndEditsLocalClipsAcrossCliProcesses()
     {
         QTemporaryDir temp;
         const auto library = temp.filePath("library");
-        const auto vault = temp.filePath("synthetic-vault");
-        QVERIFY(QDir().mkpath(vault));
         call(library, "library.init");
-        {
-            QSettings settings(QDir(library).filePath("profile.ini"), QSettings::IniFormat);
-            settings.setValue("obsidian/vaultPath", vault); settings.sync();
-        }
-        auto clip = call(library, "clip.create", {{"name", "Archived fixture"}, {"text", "Only synthetic archive text"}, {"ifVersion", "absent"}});
-        QCOMPARE(clip["storage"].toString(), "obsidian");
-        QVERIFY(!QDir(QDir(vault).filePath("Pinloom Clips")).entryList({"*.md"}, QDir::Files).isEmpty());
-        const auto deleted = call(library, "clip.delete", {{"id", clip["id"]}, {"ifVersion", clip["version"]}});
+        auto clip = call(library, "clip.create", {{"name", "Local fixture"}, {"text", "obsolete document token"}, {"ifVersion", "absent"}});
+        QCOMPARE(clip["storage"].toString(), "local");
+        const auto id = clip["id"];
+        const QString body = QStringLiteral("  New first line\nsecond searchable body\n");
+        auto edited = call(library, "clip.update", {{"id", id}, {"text", body}, {"ifVersion", clip["version"]}});
+        QCOMPARE(edited["text"].toString(), body);
+        QCOMPARE(call(library, "clip.get", {{"id", id}})["text"].toString(), body);
+        const auto deleted = call(library, "clip.delete", {{"id", id}, {"ifVersion", edited["version"]}});
         QCOMPARE(deleted["state"].toString(), "trash");
-        const auto restored = call(library, "clip.restore", {{"id", clip["id"]}, {"ifVersion", deleted["version"]}});
+        const auto restored = call(library, "clip.restore", {{"id", id}, {"ifVersion", deleted["version"]}});
         QCOMPARE(restored["state"].toString(), "saved");
-        QCOMPARE(restored["storage"].toString(), "obsidian");
+        QCOMPARE(restored["storage"].toString(), "local");
+        QCOMPARE(restored["text"].toString(), body);
+    }
+    void upgradesLegacyNotesFromEitherEntryPoint_data()
+    {
+        QTest::addColumn<bool>("guiFirst");
+        QTest::newRow("offline CLI") << false;
+        QTest::newRow("resident GUI") << true;
+    }
+    void upgradesLegacyNotesFromEitherEntryPoint()
+    {
+        QFETCH(bool, guiFirst);
+        QTemporaryDir temp;
+        const auto library = temp.filePath("selected-library");
+        const auto vault = temp.filePath("old-vault");
+        const auto archive = QDir(vault).filePath("Pinloom Clips");
+        QVERIFY(QDir().mkpath(archive));
+        QVERIFY(QDir().mkpath(library));
+        QSettings settings(QDir(library).filePath("profile.ini"), QSettings::IniFormat);
+        settings.setValue("obsidian/vaultPath", vault);
+        settings.setValue("clip/automaticCaptureEnabled", false);
+        settings.sync();
+        QFile note(QDir(archive).filePath("renamed.md"));
+        const QByteArray original = "---\npinloom_type: clip\npinloom_version: 2\n"
+                                    "pinloom_id: persistent-id\nname: Original fixture\n---\nFirst\nsecond";
+        QVERIFY(note.open(QIODevice::WriteOnly));
+        QCOMPARE(note.write(original), original.size());
+        note.close();
+        QProcess gui;
+        if (guiFirst) {
+            gui.setProgram(QDir(QCoreApplication::applicationDirPath()).filePath("pinloom_app.exe"));
+            gui.setArguments({"--library", library, "--hidden", "--no-global-hooks"});
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert("QT_QPA_PLATFORM", "offscreen");
+            gui.setProcessEnvironment(env);
+            gui.start();
+            QVERIFY(gui.waitForStarted());
+            const QJsonObject probe{{"protocol", "pinloom-cli/v1"}, {"library", canonicalLibraryPath(library)},
+                                    {"method", "session.status"}, {"baseDirectory", temp.path()}, {"params", QJsonObject{}}};
+            QTRY_VERIFY_WITH_TIMEOUT(sendLibraryCommand(library, probe, 250).connected, 10000);
+        } else {
+            call(library, "library.init");
+        }
+        const QJsonObject key{{"id", "persistent-id"}};
+        const auto migrated = call(library, "clip.get", key);
+        QCOMPARE(migrated["text"].toString(), QStringLiteral("First\nsecond"));
+        QCOMPARE(migrated["storage"].toString(), QStringLiteral("local"));
+        const QString newBody = QStringLiteral("new first line\nchangedbodytoken\n");
+        auto edit = key;
+        edit.insert("text", newBody);
+        edit.insert("ifVersion", migrated["version"]);
+        QCOMPARE(call(library, "clip.update", edit)["text"].toString(), newBody);
+        if (guiFirst) {
+            const auto view = call(library, "view.open", {{"view", "clips"}, {"clipId", "persistent-id"}});
+            QVERIFY(view["selectionFound"].toBool());
+            call(library, "session.close");
+            QVERIFY(gui.waitForFinished(10000) || gui.state() == QProcess::NotRunning);
+            QCOMPARE(gui.exitCode(), 0);
+        }
+        QVERIFY(note.open(QIODevice::ReadOnly));
+        QCOMPARE(note.readAll(), original);
+        note.close();
+        QCOMPARE(call(library, "clip.get", key)["text"].toString(), newBody);
+        QCOMPARE(QDir(archive).entryList({"*.md"}, QDir::Files), QStringList{"renamed.md"});
     }
     void refusesOfflineAccessWhileAnotherProcessOwnsLibrary()
     {
@@ -109,8 +173,7 @@ private slots:
         const auto identity = temp.filePath("identity.sqlite3");
         QVERIFY(library.open(temp.filePath("pinloom.sqlite3"), identity)); QVERIFY(library.initialize());
         QVERIFY(clips.open(temp.filePath("pinloom_clip.sqlite3"), identity)); QVERIFY(clips.initialize());
-        ObsidianClipStore store;
-        PersistentClipService persistent(clips, store);
+        PersistentClipService persistent(clips);
         int refreshes = 0;
         CommandSessionCallbacks callbacks;
         callbacks.writeBlockReason = [] { return QStringLiteral("Pending user edit"); };
@@ -202,6 +265,46 @@ private slots:
         call(path, "clip.update", {{"id", clip["id"]}, {"ifVersion", clip["version"]}, {"unexpected", true}}, 2);
         QCOMPARE(call(path, "clip.get", {{"id", clip["id"]}})["version"], clip["version"]);
     }
+    void addsWholeFileMetadataWithoutRoots()
+    {
+        QTemporaryDir temp;
+        QFile file(temp.filePath("no-extension"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("data");
+        file.close();
+        const auto lib = temp.filePath("separate-library");
+        call(lib, "library.init");
+        QJsonObject params{{"path", file.fileName()}, {"aliases", QJsonArray{"entry nickname"}},
+            {"tags", QJsonArray{"bench"}}, {"anchorName", "Open original"}, {"ifVersion", "absent"}};
+        auto dry = params;
+        dry.insert("dryRun", true);
+        const auto planned = call(lib, "inbox.add", dry);
+        QCOMPARE(call(lib, "search", {{"query", "Open original"}})["items"].toArray().size(), 0);
+        const auto saved = call(lib, "inbox.add", params);
+        QCOMPARE(saved["id"], planned["resourceId"]);
+        QCOMPARE(saved["anchors"].toArray().size(), 1);
+        const auto anchor = saved["anchors"].toArray().first().toObject();
+        QCOMPARE(anchor["locatorType"].toString(), QStringLiteral("file.open"));
+        const auto resolved = call(lib, "entry.resolve", {{"resourceId", saved["id"]}, {"anchorId", anchor["id"]}});
+        QCOMPARE(resolved["target"].toString(), file.fileName());
+        QVERIFY(resolved["validation"].toObject()["valid"].toBool());
+        for (const auto &query : {QJsonObject{{"query", "entry nickname"}}, QJsonObject{{"tags", QJsonArray{"bench"}}},
+                                  QJsonObject{{"query", "Open original"}}}) {
+            const auto items = call(lib, "search", query)["items"].toArray();
+            QVERIFY(!items.isEmpty());
+            QCOMPARE(items.first().toObject()["resourceId"], saved["id"]);
+        }
+        call(lib, "inbox.add", params, 4);
+        params.insert("ifVersion", saved["version"]);
+        params.insert("anchorName", "open ORIGINAL");
+        const auto repeated = call(lib, "inbox.add", params);
+        QCOMPARE(repeated["id"], saved["id"]);
+        QCOMPARE(repeated["anchors"].toArray().size(), 1);
+        QCOMPARE(repeated["anchors"].toArray().first().toObject()["id"], anchor["id"]);
+        QVERIFY(file.remove());
+        const auto missing = call(lib, "anchor.validate", {{"resourceId", saved["id"]}, {"id", anchor["id"]}});
+        QVERIFY(!missing["valid"].toBool());
+    }
     void inboxMoveCopyAndRelativePaths()
     {
         QTemporaryDir temp;
@@ -228,16 +331,13 @@ private slots:
         QVERIFY(!QFileInfo::exists(QDir(destination).filePath("second.txt")));
         QCOMPARE(call(library, "resource.get", {{"id", moved["id"]}})["version"], moved["version"]);
         const auto copied = call(library, "inbox.add", {{"path", "second.txt"}, {"mode", "copy"},
-            {"destination", "managed"}, {"name", "Copied sample"}, {"ifVersion", "absent"}});
+            {"destination", "managed"}, {"name", "Copied sample"}, {"anchorName", "Whole copied file"}, {"ifVersion", "absent"}});
         QVERIFY(QFileInfo::exists(second.fileName()));
         QVERIFY(QFileInfo::exists(copied["location"].toString()));
-        auto root = call(library, "root.register", {{"path", temp.path()}, {"ifVersion", "absent"},
-            {"ignoredDirectoryNames", QJsonArray{"managed"}}});
-        QCOMPARE(call(library, "root.query", {{"id", root["id"]}, {"query", "Moved sample"}})["items"].toArray().size(), 0);
-        root = call(library, "root.update", {{"id", root["id"]}, {"ifVersion", root["version"]}, {"ignoredDirectoryNames", QJsonArray{}}});
-        QCOMPARE(call(library, "root.query", {{"id", root["id"]}, {"query", "Moved sample"}})["items"].toArray().size(), 1);
-        call(library, "root.remove", {{"id", root["id"]}, {"ifVersion", root["version"]}});
-        QCOMPARE(call(library, "root.list")["items"].toArray().size(), 0);
+        QCOMPARE(copied["anchors"].toArray().size(), 1);
+        const auto anchor = copied["anchors"].toArray().first().toObject();
+        QCOMPARE(anchor["locatorType"].toString(), QStringLiteral("file.open"));
+        QCOMPARE(anchor["targetFile"], copied["location"]);
     }
 };
 QTEST_GUILESS_MAIN(CliContractTest)

@@ -2,9 +2,8 @@
 
 Pinloom Clip is the text capture and insertion subsystem used by the unified
 Pinloom Command Window. It keeps short-lived clipboard history, stores named
-Saved Clips, optionally uses an Obsidian Vault as the durable text source, and
-inserts a selected Clip into the application that was active before Pinloom
-opened.
+Saved Clips and their metadata in SQLite, and inserts the selected text into
+the application that was active before Pinloom opened.
 
 ## User Workflows
 
@@ -61,8 +60,8 @@ The active components are:
   original for a subsequent insertion or teardown attempt.
   The resident capture service also checks the insertion service's last owned
   revision, so queued Windows notifications do not recapture its own writes.
-- `ObsidianClipStore` and `ObsidianClipSyncService`: write and synchronize one
-  managed Markdown file per Saved Clip when an Obsidian Vault is configured.
+- `PersistentClipService` saves and edits text and metadata for both GUI and CLI.
+  The repository also maintains the search indexes and usage timestamps.
 - `HyperHotkeyService`: recognizes the contextual archive-or-insert chord on
   Windows.
 - `ClipTrayController`, `ClipTrayPresenter`, `ClipResidentRuntime`, and
@@ -71,12 +70,12 @@ The active components are:
 
 The lightweight Clip Picker handles rapid `F24+V` retrieval. The separate Clip
 Library handles Saved, History, and Trash inspection, full-text preview,
-metadata editing, source-note opening, restore, and permanent removal. Ordinary
+multiline text and metadata editing, restore, and permanent removal. Ordinary
 queries remain available in the unified Command Window.
 
 ## Persistence
 
-The resident app stores the local Clip cache in:
+The local library stores Clip text and metadata in
 
 ```text
 <Pinloom app data>/pinloom_clip.sqlite3
@@ -86,17 +85,15 @@ Temporary history is local working memory. Saved Clips include text, name,
 aliases, tags, pinned state, timestamps, source metadata, content hash, and
 byte size.
 
-When an Obsidian Vault is configured, each Saved Clip is represented by one
-UTF-8 Markdown note under the configured archive directory. Managed
-frontmatter includes stable identity and state, name, aliases, tags, explicit
-action, source metadata, pinned state, and timestamps. The body is the exact
-insertion payload. SQLite remains the local search and usage cache; insertion
-reloads the current Markdown body before pasting.
+On the first upgrade of a library with a configured legacy Obsidian archive,
+Pinloom reads managed Markdown files by stable `pinloom_id`. Newer text and
+metadata are merged into SQLite. Usage and Trash state are retained, and
+forgotten IDs stay excluded. Pinloom leaves the Markdown files in place.
 
-The SQLite database is local application state. It must not be opened by two
-computers through a live synchronized folder. Multi-computer Saved Clip content
-can use a synchronized Obsidian vault while each computer maintains its own
-SQLite index. Anchor synchronization is not implemented.
+An unavailable archive or incomplete scan leaves the cached Clips usable.
+Restarting Pinloom or opening the library with the offline CLI retries the
+upgrade. The database records pending work, local edits and permanent removals.
+After a successful upgrade, all searches and insertions read the local library.
 
 ## Capture Policy
 

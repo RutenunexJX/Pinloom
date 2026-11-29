@@ -741,6 +741,17 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
 
     auto *actionRow = AnchorLibraryUi::toolBar(central);
     actionRow->setObjectName(QStringLiteral("anchorLibraryActionBar"));
+    if (options_.addFilesHandler) {
+        QAction *addFiles = actionRow->addAction(tr("Add files…"));
+        addFiles->setObjectName(QStringLiteral("anchorLibraryAddFilesAction"));
+        connect(addFiles, &QAction::triggered, this, [this]() {
+            const QString status = options_.addFilesHandler(this);
+            if (!status.isEmpty()) {
+                statusText_ = status;
+                Ui::setStatusText(statusLabel_, statusText_);
+            }
+        });
+    }
     restoreButton_ = Pinloom::Ui::toolButton(central);
     restoreButton_->setObjectName(QStringLiteral("anchorLibraryRestoreButton"));
     restoreButton_->setIcon(style()->standardIcon(QStyle::SP_ArrowBack));

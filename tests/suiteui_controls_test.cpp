@@ -80,7 +80,7 @@ private slots:
         }
         for (const auto &entry : QList<QPair<QString, QString>>{
                  {"settingsApplicationsSection", "sumatraPdfPathEdit"},
-                 {"settingsStorageSection", "defaultLibraryRootPathEdit"},
+                 {"settingsStorageSection", "dataDirectoryEdit"},
                  {"settingsClipboardSection", "clipAutomaticCaptureCheck"}}) {
             auto *card = settings.findChild<QWidget *>(entry.first);
             auto *field = settings.findChild<QWidget *>(entry.second);

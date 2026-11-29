@@ -4,20 +4,18 @@
 #include "pinloom/clip/ClipRepository.h"
 #include "pinloom/clip/ClipSearch.h"
 #include "pinloom/clip/PersistentClipService.h"
-#include "pinloom/clip/ObsidianClipStore.h"
+#include <QProcess>
 #include "pinloom/clip/ClipTrayController.h"
 #include "pinloom/core/InMemoryLibraryRepository.h"
 #include "pinloom/core/SqliteLibraryRepository.h"
 #include "pinloom/core/AppDataDirectory.h"
 #include "pinloom/core/AnchorLocator.h"
-#include "pinloom/core/LibraryRoot.h"
 #include "pinloom/core/SumatraPdfForegroundCapture.h"
 #include "pinloom/core/TextSelectionCapture.h"
 #include "pinloom/core/Version.h"
 #include "pinloom/widgets/AnchorLocatorPreviewWidget.h"
 #include "pinloom/widgets/AnchorCaptureDialog.h"
 #include "pinloom/widgets/AnchorLibraryWindow.h"
-#include "pinloom/widgets/LibraryRootWindow.h"
 #include "pinloom/widgets/ClipResidentHost.h"
 #include "pinloom/widgets/ClipResidentRuntime.h"
 #include "pinloom/widgets/ClipCaptureDialog.h"
@@ -132,7 +130,6 @@ private slots:
     void anchorLibraryClearsAnchorlessFileMetadataFromContextMenu();
     void anchorLibraryConfirmationDefaultsToCancelAndUsesEla();
     void anchorLibraryAutomaticPdfPreviewIsQuiet();
-    void libraryRootWindowBrowsesTagsAndProtectsSyncRoot();
     void singleInstanceGuardActivatesPrimaryFromSecondLaunch();
     void settingsDialogRoundTripsRuntimeSettings();
     void dataDirectoryChangeMigratesOnNextStartup();
@@ -151,14 +148,16 @@ private slots:
     void commandPanelClipSearchCommandSearchesHistoryAndSavedClipsAndEnterInserts();
     void commandPanelClipNewCommandShowsTemporaryHistoryAndSaves();
     void clipLibraryWindowBrowsesSavedHistoryAndTrash();
+    void clipLibraryEditsLocalBodyForCliAndSearch();
     void clipLibraryPendingEditsRespectDeletionAndSaveFailure();
     void clipLibraryRefreshUsesPendingSnapshotAndFreshMetadata();
     void clipLibraryRefreshPreservesSelectionFocusAndScroll();
     void commandPanelAnchorCaptureCommandCallsHandler();
     void commandPanelAnchorLibraryUsesOrderedSubsequenceCommands();
     void commandPanelInboxRootCommandShowsCandidates();
-    void commandPanelRootLibraryCommandCallsHandler();
     void commandPanelInboxNewCommandSavesPendingFile();
+    void addFilesActionSavesAndOpensWholeFileAnchors_data();
+    void addFilesActionSavesAndOpensWholeFileAnchors();
     void commandPanelInboxNewReportsMissingPendingAndExplorerSelection();
     void commandPanelDroppedTextCallsClipSaveHandler();
     void commandPanelInboxSearchStaysInUnifiedWindow();
@@ -3075,14 +3074,12 @@ void WidgetSmokeTest::anchorLibraryWindowShowsMetadataOnlyInboxFiles()
     internalShell.location = shellPath;
     QVERIFY(repository.upsertResource(internalShell));
 
-    const QString rootPath = dir.filePath(QStringLiteral("Library Root"));
+    const QString rootPath = dir.filePath(QStringLiteral("Unmarked Folder"));
     QVERIFY(QDir().mkpath(rootPath));
-    const LibraryRoot root = makeLibraryRootForPath(rootPath);
-    QVERIFY(repository.upsertLibraryRoot(root));
     Resource rootShell;
     rootShell.id = inboxResourceIdForPath(rootPath);
     rootShell.kind = ResourceKind::Folder;
-    rootShell.title = QStringLiteral("Library Root");
+    rootShell.title = QStringLiteral("Unmarked Folder");
     rootShell.location = rootPath;
     QVERIFY(repository.upsertResource(rootShell));
 
@@ -3132,90 +3129,6 @@ void WidgetSmokeTest::anchorLibraryWindowShowsMetadataOnlyInboxFiles()
     QVERIFY(repository.upsertResource(retainedOnly));
     QTRY_COMPARE(window.visibleFileCount(), 0);
 
-    QCOMPARE(repository.libraryRoots().size(), 1);
-    QCOMPARE(repository.libraryRoots().first().id, root.id);
-}
-
-void WidgetSmokeTest::libraryRootWindowBrowsesTagsAndProtectsSyncRoot()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-    const QString syncPath = dir.filePath(QStringLiteral("PinloomRoot"));
-    const QString ignoredPath = QDir(syncPath).filePath(QStringLiteral("_PinloomData"));
-    const QString visiblePath = QDir(syncPath).filePath(QStringLiteral("Reference"));
-    QVERIFY(QDir().mkpath(ignoredPath));
-    QVERIFY(QDir().mkpath(visiblePath));
-    const QString visibleFilePath = QDir(visiblePath).filePath(QStringLiteral("board.txt"));
-    QFile visibleFile(visibleFilePath);
-    QVERIFY(visibleFile.open(QIODevice::WriteOnly));
-    QVERIFY(visibleFile.write("board") > 0);
-    visibleFile.close();
-    const QString ignoredFilePath = QDir(ignoredPath).filePath(QStringLiteral("pinloom.sqlite3"));
-    QFile ignoredFile(ignoredFilePath);
-    QVERIFY(ignoredFile.open(QIODevice::WriteOnly));
-    ignoredFile.close();
-
-    InMemoryLibraryRepository repository;
-    const LibraryRoot syncRoot = makeLibraryRootForPath(syncPath, true);
-    QVERIFY(repository.upsertLibraryRoot(syncRoot));
-
-    LibraryRootWindowOptions options;
-    options.repository = &repository;
-    options.fileTagsProvider = []() {
-        return QStringList{QStringLiteral("reference"), QStringLiteral("review")};
-    };
-    LibraryRootWindow window(options);
-    window.show();
-    QCoreApplication::processEvents();
-
-    QCOMPARE(window.rootCount(), 1);
-    QCOMPARE(window.selectedPath(), normalizedLibraryRootPath(syncPath));
-    QVERIFY(!window.removeSelectedRoot(false));
-    QVERIFY(window.statusText().contains(QStringLiteral("cannot be removed")));
-
-    auto *nameEdit = window.findChild<QLineEdit *>(QStringLiteral("libraryRootNameEdit"));
-    auto *aliasesEdit = window.findChild<QLineEdit *>(QStringLiteral("libraryRootAliasesEdit"));
-    auto *tagsEdit = window.findChild<QLineEdit *>(QStringLiteral("libraryRootTagsEdit"));
-    QVERIFY(nameEdit);
-    QVERIFY(aliasesEdit);
-    QVERIFY(tagsEdit);
-    nameEdit->setText(QStringLiteral("Synchronized root"));
-    aliasesEdit->setText(QStringLiteral("sync material, nutstore"));
-    tagsEdit->setText(QStringLiteral("reference, #review"));
-    QVERIFY(window.saveSelectedMetadata());
-    const std::optional<Resource> rootResource =
-        repository.findResource(inboxResourceIdForPath(syncPath));
-    QVERIFY(rootResource.has_value());
-    QCOMPARE(rootResource->kind, ResourceKind::Folder);
-    QCOMPARE(rootResource->aliases,
-             (QStringList{QStringLiteral("sync material"), QStringLiteral(" nutstore")}));
-    QCOMPARE(rootResource->tags,
-             (QStringList{QStringLiteral("reference"), QStringLiteral("review")}));
-
-    QTRY_VERIFY_WITH_TIMEOUT(window.selectPath(visibleFilePath), 2000);
-    nameEdit->setText(QStringLiteral("Board reference"));
-    aliasesEdit->setText(QStringLiteral("board source"));
-    tagsEdit->setText(QStringLiteral("reference"));
-    QVERIFY(window.saveSelectedMetadata());
-    const std::optional<Resource> fileResource =
-        repository.findResource(inboxResourceIdForPath(visibleFilePath));
-    QVERIFY(fileResource.has_value());
-    QCOMPARE(fileResource->kind, ResourceKind::File);
-    QCOMPARE(fileResource->title, QStringLiteral("Board reference"));
-    QCOMPARE(fileResource->tags, QStringList{QStringLiteral("reference")});
-    QVERIFY(!window.selectPath(ignoredFilePath));
-
-    const QString customPath = dir.filePath(QStringLiteral("CustomRoot"));
-    QVERIFY(QDir().mkpath(customPath));
-    const LibraryRoot customRoot = makeLibraryRootForPath(customPath);
-    QVERIFY(repository.upsertLibraryRoot(customRoot));
-    window.refresh();
-    QCOMPARE(window.rootCount(), 2);
-    QVERIFY(window.selectRootAt(1));
-    QVERIFY(window.removeSelectedRoot(false));
-    QCOMPARE(window.rootCount(), 1);
-    QVERIFY(!repository.findLibraryRoot(customRoot.id).has_value());
-    window.close();
 }
 
 void WidgetSmokeTest::singleInstanceGuardActivatesPrimaryFromSecondLaunch()
@@ -3255,18 +3168,10 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     const QString inferredRootPath = dir.filePath(QStringLiteral("PortableRoot"));
     const QString dataDirectory =
         QDir(inferredRootPath).filePath(QStringLiteral("_PinloomData"));
-    const QString savedRootPath = dir.filePath(QStringLiteral("SavedRoot"));
-    const QString editedRootPath = dir.filePath(QStringLiteral("EditedRoot"));
     QVERIFY(QDir().mkpath(dataDirectory));
-    QVERIFY(QDir().mkpath(savedRootPath));
-    QVERIFY(QDir().mkpath(editedRootPath));
 
     PinloomAppSettings saved = pinloomDefaultAppSettings(dataDirectory);
-    QCOMPARE(saved.defaultLibraryRootPath, normalizedLibraryRootPath(inferredRootPath));
-    saved.defaultLibraryRootPath = normalizedLibraryRootPath(savedRootPath);
     saved.sumatraPdfExecutablePath = QStringLiteral("C:/Tools/SumatraPDF.exe");
-    saved.obsidianVaultPath = QStringLiteral("E:/Notes/EngineeringVault");
-    saved.obsidianArchiveDirectory = QStringLiteral("Reference/Pinloom Clips");
     saved.clipMaxTemporaryClips = 42;
     saved.clipMaxTextBytes = 4096;
     saved.clipTemporaryTtlSeconds = 3600;
@@ -3285,10 +3190,7 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     QSettings store(settingsPath, QSettings::IniFormat);
     const PinloomAppSettings loaded = loadPinloomAppSettings(store, saved.dataDirectory);
     QCOMPARE(loaded.sumatraPdfExecutablePath, saved.sumatraPdfExecutablePath);
-    QCOMPARE(loaded.obsidianVaultPath, saved.obsidianVaultPath);
-    QCOMPARE(loaded.obsidianArchiveDirectory, saved.obsidianArchiveDirectory);
     QCOMPARE(loaded.dataDirectory, saved.dataDirectory);
-    QCOMPARE(loaded.defaultLibraryRootPath, saved.defaultLibraryRootPath);
     QCOMPARE(loaded.clipMaxTemporaryClips, 42);
     QCOMPARE(loaded.clipMaxTextBytes, 4096);
     QCOMPARE(loaded.clipTemporaryTtlSeconds, 3600);
@@ -3309,15 +3211,8 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     PinloomSettingsDialog dialog(loaded);
     auto *sumatraPdfStatusLabel = dialog.findChild<QLabel *>(QStringLiteral("sumatraPdfStatusLabel"));
     auto *pdfPathEdit = dialog.findChild<QLineEdit *>(QStringLiteral("sumatraPdfPathEdit"));
-    auto *obsidianVaultEdit = dialog.findChild<QLineEdit *>(QStringLiteral("obsidianVaultPathEdit"));
-    auto *obsidianArchiveEdit = dialog.findChild<QLineEdit *>(QStringLiteral("obsidianArchiveDirectoryEdit"));
-    auto *obsidianStatusLabel = dialog.findChild<QLabel *>(QStringLiteral("obsidianStatusLabel"));
     auto *dataDirEdit = dialog.findChild<QLineEdit *>(QStringLiteral("dataDirectoryEdit"));
     auto *dataDirStatus = dialog.findChild<QLabel *>(QStringLiteral("dataDirectoryStatusLabel"));
-    auto *defaultRootEdit =
-        dialog.findChild<QLineEdit *>(QStringLiteral("defaultLibraryRootPathEdit"));
-    auto *defaultRootStatus =
-        dialog.findChild<QLabel *>(QStringLiteral("defaultLibraryRootStatusLabel"));
     auto *historySpin = dialog.findChild<QSpinBox *>(QStringLiteral("clipMaxTemporaryClipsSpin"));
     auto *sizeSpin = dialog.findChild<QSpinBox *>(QStringLiteral("clipMaxTextBytesSpin"));
     auto *ttlSpin = dialog.findChild<QSpinBox *>(QStringLiteral("clipTemporaryTtlSecondsSpin"));
@@ -3329,13 +3224,10 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     auto *privacyStatus = dialog.findChild<QLabel *>(QStringLiteral("clipPrivacyStatusLabel"));
     QVERIFY(sumatraPdfStatusLabel);
     QVERIFY(pdfPathEdit);
-    QVERIFY(obsidianVaultEdit);
-    QVERIFY(obsidianArchiveEdit);
-    QVERIFY(obsidianStatusLabel);
+    QVERIFY(!dialog.findChild<QLineEdit *>("obsidianVaultPathEdit"));
     QVERIFY(dataDirEdit);
     QVERIFY(dataDirStatus);
-    QVERIFY(defaultRootEdit);
-    QVERIFY(defaultRootStatus);
+    QVERIFY(!dialog.findChild<QLineEdit *>(QStringLiteral("defaultLibraryRootPathEdit")));
     QVERIFY(historySpin);
     QVERIFY(sizeSpin);
     QVERIFY(ttlSpin);
@@ -3346,18 +3238,12 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     QVERIFY(markersEdit);
     QVERIFY(privacyStatus);
     QVERIFY(!sumatraPdfStatusLabel->text().trimmed().isEmpty());
-    QVERIFY(!obsidianStatusLabel->text().trimmed().isEmpty());
     QVERIFY(privacyStatus->text().contains(QStringLiteral("excluded apps")));
     QVERIFY(!dataDirEdit->isReadOnly());
     QVERIFY(dataDirStatus->text().contains(QStringLiteral("next Pinloom start")));
-    QVERIFY(defaultRootStatus->text().contains(QStringLiteral("Ready")));
 
     pdfPathEdit->setText(QStringLiteral("D:/Portable/SumatraPDF.exe"));
     QVERIFY(sumatraPdfStatusLabel->text().contains(QStringLiteral("SumatraPDF.exe")));
-    obsidianVaultEdit->setText(QStringLiteral("D:/Notes/Vault"));
-    obsidianArchiveEdit->setText(QStringLiteral("Snippets/Pinloom"));
-    defaultRootEdit->setText(editedRootPath);
-    QVERIFY(defaultRootStatus->text().contains(QStringLiteral("Ready")));
     historySpin->setValue(7);
     sizeSpin->setValue(2048);
     ttlSpin->setValue(120);
@@ -3368,10 +3254,7 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
 
     const PinloomAppSettings edited = dialog.settings();
     QCOMPARE(edited.sumatraPdfExecutablePath, QStringLiteral("D:/Portable/SumatraPDF.exe"));
-    QCOMPARE(edited.obsidianVaultPath, QStringLiteral("D:/Notes/Vault"));
-    QCOMPARE(edited.obsidianArchiveDirectory, QStringLiteral("Snippets/Pinloom"));
     QCOMPARE(edited.dataDirectory, saved.dataDirectory);
-    QCOMPARE(edited.defaultLibraryRootPath, normalizedLibraryRootPath(editedRootPath));
     QCOMPARE(edited.clipMaxTemporaryClips, 7);
     QCOMPARE(edited.clipMaxTextBytes, 2048);
     QCOMPARE(edited.clipTemporaryTtlSeconds, 120);
@@ -3380,13 +3263,6 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     QVERIFY(edited.clipRestoreOriginalClipboardOnInsert);
     QCOMPARE(edited.clipExcludedSourceApps, (QStringList{QStringLiteral("secret.exe"), QStringLiteral("cad.exe")}));
     QCOMPARE(edited.clipSensitiveTextMarkers, (QStringList{QStringLiteral("TOKEN="), QStringLiteral("PRIVATE")}));
-
-    saved.defaultLibraryRootPath.clear();
-    savePinloomAppSettings(store, saved);
-    store.sync();
-    const PinloomAppSettings explicitlyCleared =
-        loadPinloomAppSettings(store, saved.dataDirectory);
-    QVERIFY(explicitlyCleared.defaultLibraryRootPath.isEmpty());
 }
 
 void WidgetSmokeTest::dataDirectoryChangeMigratesOnNextStartup()
@@ -4507,15 +4383,13 @@ void WidgetSmokeTest::clipLibraryWindowBrowsesSavedHistoryAndTrash()
                                              base.addSecs(4));
     QVERIFY(!savedId.isEmpty());
     QVERIFY(!deletedId.isEmpty());
-    Clip obsidianBacked = repository.findClip(savedId).value();
-    obsidianBacked.storageBackend = ClipStorageBackend::Obsidian;
-    obsidianBacked.sourceApp = QStringLiteral("notepad++.exe");
-    obsidianBacked.sourceWindowTitle = QStringLiteral("Source document");
-    obsidianBacked.sourceUri = QStringLiteral("file:///E:/notes/source.txt");
-    QVERIFY(repository.upsertPersistentClip(obsidianBacked));
+    Clip withProvenance = repository.findClip(savedId).value();
+    withProvenance.sourceApp = QStringLiteral("notepad++.exe");
+    withProvenance.sourceWindowTitle = QStringLiteral("Source document");
+    withProvenance.sourceUri = QStringLiteral("file:///E:/notes/source.txt");
+    QVERIFY(repository.upsertPersistentClip(withProvenance));
     QVERIFY(repository.softDeleteSavedClip(deletedId, base.addSecs(5)));
 
-    int openSourceCalls = 0;
     ClipLibraryWindowOptions options;
     options.clipsProvider = [&repository]() {
         return repository.clips();
@@ -4539,11 +4413,6 @@ void WidgetSmokeTest::clipLibraryWindowBrowsesSavedHistoryAndTrash()
         const bool removed = repository.permanentlyDeleteClip(clipId);
         if (error) *error = removed ? QString() : QStringLiteral("permanent delete failed");
         return removed;
-    };
-    options.openSourceHandler = [&](const QString &clipId, QString *error) {
-        ++openSourceCalls;
-        if (error) error->clear();
-        return clipId == savedId;
     };
 
     ClipLibraryWindow window(options);
@@ -4576,7 +4445,7 @@ void WidgetSmokeTest::clipLibraryWindowBrowsesSavedHistoryAndTrash()
     QVERIFY(window.selectClipAt(0));
     QCOMPARE(window.selectedClip()->id, savedId);
     QCOMPARE(preview->toPlainText(), savedContent);
-    QVERIFY(previewMetadata->text().contains(QStringLiteral("Stored in: Obsidian")));
+    QVERIFY(previewMetadata->text().contains(QStringLiteral("Stored in: Local database")));
     QVERIFY(previewMetadata->text().contains(QStringLiteral("Source app: notepad++.exe")));
     window.show();
     QApplication::processEvents();
@@ -4604,8 +4473,6 @@ void WidgetSmokeTest::clipLibraryWindowBrowsesSavedHistoryAndTrash()
         QVERIFY(QDir().mkpath(snapshotDirectory));
         QVERIFY(window.grab().save(QDir(snapshotDirectory).filePath(QStringLiteral("clip-library-saved.png"))));
     }
-    QVERIFY(window.openSelectedSource());
-    QCOMPARE(openSourceCalls, 1);
 
     table->item(0, 1)->setText(QStringLiteral("library alias, updated alias"));
     QColor dirtyColor = pinloomVisualTokens(activePinloomVisualScheme()).warning;
@@ -4673,11 +4540,94 @@ void WidgetSmokeTest::clipLibraryWindowBrowsesSavedHistoryAndTrash()
     QCOMPARE(window.selectedClip()->id, deletedId);
 }
 
+void WidgetSmokeTest::clipLibraryEditsLocalBodyForCliAndSearch()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto identity = dir.filePath("pinloom_identity.sqlite3");
+    SqliteLibraryRepository library;
+    SqliteClipRepository clips;
+    QVERIFY(library.open(dir.filePath("pinloom.sqlite3"), identity));
+    QVERIFY(library.initialize());
+    QVERIFY(clips.open(dir.filePath("pinloom_clip.sqlite3"), identity));
+    QVERIFY(clips.initialize());
+    QSettings profile(dir.filePath("profile.ini"), QSettings::IniFormat);
+    QVERIFY(clips.migrateLegacySavedClips(profile));
+    PersistentClipService service(clips);
+    // Use the same explicit-selection path as F24+S with automatic history paused.
+    ClipCapturePolicy policy;
+    policy.capturePaused = true;
+    const auto capture = prepareTextClip("original line\nformerbodytoken", policy, "editor.exe");
+    QVERIFY(capture.captured());
+    Clip saved = *capture.clip;
+    saved.name = "Editable text";
+    QVERIFY(service.saveClip(saved));
+    QVERIFY(clips.temporaryClips().isEmpty());
+    QCOMPARE(clips.captureText(saved.text, policy).status, ClipCaptureStatus::IgnoredPaused);
+    const auto duplicateText = prepareTextClip(saved.text, policy, "editor.exe");
+    QVERIFY(duplicateText.captured());
+    Clip anotherName = *duplicateText.clip;
+    anotherName.name = "Another saved selection";
+    QVERIFY(service.saveClip(anotherName));
+    QVERIFY(service.changeState(anotherName.id, ClipState::Deleted));
+
+    ClipLibraryWindowOptions options;
+    options.clipsProvider = [&] { return clips.clips(); };
+    options.saveClipHandler = [&](const Clip &value, QString *error) { return service.saveClip(value, error); };
+    ClipLibraryWindow window(options);
+    window.show();
+    QVERIFY(window.selectClipAt(0));
+    const auto edit = [&](const QString &text, QDialogButtonBox::StandardButton choice) {
+        bool populated = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>();
+            if (!dialog) return;
+            auto *body = dialog->findChild<QPlainTextEdit *>("clipBodyEdit");
+            auto *buttons = dialog->findChild<Ui::DialogButtonBox *>();
+            if (!body || !buttons) { dialog->reject(); return; }
+            populated = body->toPlainText() == service.findClip(saved.id)->text;
+            body->selectAll();
+            body->insertPlainText(text);
+            buttons->button(choice)->click();
+        });
+        const bool accepted = window.editSelectedClip();
+        return populated && accepted == (choice == QDialogButtonBox::Save);
+    };
+    auto *preview = window.findChild<QPlainTextEdit *>("clipLibraryPreview");
+    QVERIFY(preview);
+    QVERIFY(edit("discarded text", QDialogButtonBox::Cancel));
+    QCOMPARE(preview->toPlainText(), saved.text);
+    QCOMPARE(service.findClip(saved.id)->text, saved.text);
+    const QString edited = QStringLiteral("  Edited first line\n") + QString(110, 'x') + "\nnewbodytoken\n";
+    QVERIFY(edit(edited, QDialogButtonBox::Save));
+    QCOMPARE(preview->toPlainText(), edited);
+    QCOMPARE(service.findClip(saved.id)->text, edited);
+    QCOMPARE(service.findClip(saved.id)->sizeBytes, edited.toUtf8().size());
+    window.setSearchText("formerbodytoken");
+    QCOMPARE(window.visibleClipCount(), 0);
+    window.setSearchText("newbodytoken");
+    QCOMPARE(window.visibleClipCount(), 1);
+    QCOMPARE(ClipSearchService(clips).search("newbodytoken").value(0).clipId, saved.id);
+    QVERIFY(ClipSearchService(clips).search("formerbodytoken").isEmpty());
+
+    QProcess cli;
+    cli.start(QDir(QCoreApplication::applicationDirPath()).filePath("pinloom_cli.exe"),
+              {"clip.get", "--library", dir.path(), "--input", "-"});
+    QVERIFY(cli.waitForStarted());
+    cli.write(QJsonDocument(QJsonObject{{"id", saved.id}}).toJson(QJsonDocument::Compact));
+    cli.closeWriteChannel();
+    QVERIFY(cli.waitForFinished());
+    QCOMPARE(cli.exitCode(), 0);
+    const auto result = QJsonDocument::fromJson(cli.readAllStandardOutput()).object()["result"].toObject();
+    QCOMPARE(result["text"].toString(), edited);
+    QCOMPARE(result["id"].toString(), saved.id);
+    QCOMPARE(result["storage"].toString(), QStringLiteral("local"));
+}
+
 void WidgetSmokeTest::clipLibraryPendingEditsRespectDeletionAndSaveFailure()
 {
     InMemoryClipRepository repository;
-    ObsidianClipStore store;
-    PersistentClipService service(repository, store);
+    PersistentClipService service(repository);
     const auto captured = repository.captureText("pending metadata");
     QVERIFY(captured.captured());
     Clip clip = *captured.clip;
@@ -4869,27 +4819,95 @@ void WidgetSmokeTest::commandPanelInboxRootCommandShowsCandidates()
     QCOMPARE(panel.commandText(), QStringLiteral("inbox;search"));
 }
 
-void WidgetSmokeTest::commandPanelRootLibraryCommandCallsHandler()
+void WidgetSmokeTest::addFilesActionSavesAndOpensWholeFileAnchors_data()
 {
-    int openCount = 0;
-    PinloomCommandPanelOptions options;
-    options.libraryRootHandler = [&](QString *status) {
-        ++openCount;
-        if (status) {
-            *status = QStringLiteral("Opened test Root Library");
-        }
-        return true;
-    };
-    PinloomCommandPanel panel(options);
-    auto *results = panel.findChild<Pinloom::Ui::List *>(QStringLiteral("commandResultList"));
-    QVERIFY(results);
+    QTest::addColumn<QString>("filename");
+    QTest::newRow("unrecognized extension") << QStringLiteral("board.unknown-format");
+    QTest::newRow("extensionless") << QStringLiteral("README");
+    QTest::newRow("whole PDF") << QStringLiteral("schematic.pdf");
+}
 
-    panel.setCommandText(QStringLiteral("r;l"));
-    QCOMPARE(results->count(), 1);
-    QVERIFY(results->item(0)->text().contains(QStringLiteral("Root Library")));
-    QVERIFY(panel.activateCurrentCommandItem());
-    QCOMPARE(openCount, 1);
-    QCOMPARE(panel.statusText(), QStringLiteral("Opened test Root Library"));
+void WidgetSmokeTest::addFilesActionSavesAndOpensWholeFileAnchors()
+{
+    QFETCH(QString, filename);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile file(dir.filePath(filename));
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write("fixture");
+    file.close();
+    InMemoryLibraryRepository repository;
+    if (filename == QStringLiteral("README")) {
+        Resource legacy;
+        legacy.id = "previous-stable-id";
+        legacy.title = "Existing document";
+        legacy.kind = ResourceKind::File;
+        legacy.location = file.fileName();
+        QVERIFY(repository.upsertResource(legacy));
+    }
+    PinloomEntrySearchService entrySearch(repository);
+    PinloomCommandPanelOptions options;
+    options.unifiedEntrySearchHandler = [&](const QString &query) { return entrySearch.search(query); };
+    options.inboxSaveHandler = [&](const InboxFileSaveRequest &request) { return saveInboxFile(repository, request); };
+    PinloomCommandPanel command(options);
+    AnchorLibraryWindowOptions libraryOptions;
+    libraryOptions.addFilesHandler = [&](QWidget *parent) {
+        command.saveFiles({file.fileName()}, parent);
+        return command.statusText();
+    };
+    AnchorLibraryWindow library(libraryOptions);
+    library.show();
+    auto *addFiles = library.findChild<QAction *>("anchorLibraryAddFilesAction");
+    QVERIFY(addFiles && addFiles->isEnabled());
+    QTimer::singleShot(0, &library, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const auto closeOnFailure = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
+        auto *aliases = dialog->findChild<QLineEdit *>("commandInboxSaveAliasesEdit");
+        auto *tags = dialog->findChild<QLineEdit *>("commandInboxSaveTagsEdit");
+        auto *anchor = dialog->findChild<QLineEdit *>("commandFileAnchorNameEdit");
+        auto *buttons = dialog->findChild<Pinloom::Ui::DialogButtonBox *>("commandInboxSaveButtons");
+        QVERIFY(aliases && tags && anchor && buttons && buttons->button(QDialogButtonBox::Ok));
+        aliases->setText("bench alias");
+        tags->setText("#design");
+        anchor->setText("Open bench file");
+        buttons->button(QDialogButtonBox::Ok)->click();
+    });
+    addFiles->trigger();
+    const auto saved = findFileResource(repository, file.fileName());
+    QVERIFY(saved);
+    QCOMPARE(saved->aliases, QStringList{"bench alias"});
+    QCOMPARE(saved->tags, QStringList{"design"});
+    QCOMPARE(saved->anchors.size(), 1);
+    QCOMPARE(saved->anchors.first().locatorType, QStringLiteral("file.open"));
+    if (filename == QStringLiteral("README")) QCOMPARE(saved->id, QStringLiteral("previous-stable-id"));
+    command.setCommandText("inbox;search bench alias");
+    QCOMPARE(command.currentOpenTarget().resourceId, saved->id);
+    command.setCommandText("inbox;search Open bench file");
+    QVERIFY(command.currentOpenTarget().anchor);
+    QCOMPARE(command.currentOpenTarget().anchor->id, saved->anchors.first().id);
+    QTimer::singleShot(0, &library, [&] {
+        if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+            if (auto *edit = dialog->findChild<QLineEdit *>("commandFileAnchorNameEdit")) edit->setText("Discarded");
+            dialog->reject();
+        }
+    });
+    addFiles->trigger();
+    QCOMPARE(repository.findResource(saved->id)->anchors.size(), 1);
+
+    CapturingUrlHandler handler;
+    QDesktopServices::setUrlHandler("file", &handler, "openUrl");
+    const auto resetHandler = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
+    PinloomPanel search(repository);
+    search.setSearchText("Open bench file");
+    const auto target = search.currentOpenTarget();
+    QVERIFY(target.anchor);
+    QCOMPARE(target.anchor->id, saved->anchors.first().id);
+    QVERIFY(search.activateCurrentOpenTarget());
+    QCOMPARE(handler.lastUrl.toLocalFile(), normalizedInboxFilePath(file.fileName()));
+    QVERIFY(file.remove());
+    QVERIFY(!search.activateCurrentOpenTarget());
+    QCOMPARE(handler.openCount, 1);
 }
 
 void WidgetSmokeTest::commandPanelInboxNewCommandSavesPendingFile()
@@ -6013,10 +6031,9 @@ void WidgetSmokeTest::entryActionProviderBuildsActionsForUnifiedTypes()
     QCOMPARE(defaultActionsForPinloomEntry(anchor).last().id, QStringLiteral("remove"));
     QVERIFY(defaultActionsForPinloomEntry(anchor).last().enabled);
 
-    clip.metadata.insert(QStringLiteral("clipStorageBackend"), QStringLiteral("obsidian"));
-    const QList<PinloomCommandResultAction> obsidianClipActions = defaultActionsForPinloomEntry(clip);
-    QVERIFY(std::any_of(obsidianClipActions.cbegin(), obsidianClipActions.cend(), [](const auto &action) {
-        return action.id == QLatin1String("open_source") && action.enabled;
+    const auto clipActions = defaultActionsForPinloomEntry(clip);
+    QVERIFY(std::none_of(clipActions.cbegin(), clipActions.cend(), [](const auto &action) {
+        return action.id == QLatin1String("open_source");
     }));
 
     Clip deletedClip;
@@ -9232,10 +9249,6 @@ public:
     bool restoreAnchor(const QString &id, const Anchor &anchor) override { return backing_.restoreAnchor(id, anchor); }
     bool clearResources() override { return backing_.clearResources(); }
     bool applyBatch(const LibraryBatchMutation &mutation) override { return backing_.applyBatch(mutation); }
-    bool upsertLibraryRoot(const LibraryRoot &root) override { return backing_.upsertLibraryRoot(root); }
-    QList<LibraryRoot> libraryRoots() const override { return backing_.libraryRoots(); }
-    std::optional<LibraryRoot> findLibraryRoot(const QString &id) const override { return backing_.findLibraryRoot(id); }
-    bool removeLibraryRoot(const QString &id) override { return backing_.removeLibraryRoot(id); }
     bool recordResourceOpen(const QString &id) override { return backing_.recordResourceOpen(id); }
     bool setResourcePinned(const QString &id, bool pinned) override { return backing_.setResourcePinned(id, pinned); }
     std::optional<ResourceUsage> resourceUsage(const QString &id) const override

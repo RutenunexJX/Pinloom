@@ -10,7 +10,6 @@
 #include "pinloom/core/ExcelCommand.h"
 #include "pinloom/core/ExplorerFileSelection.h"
 #include "pinloom/core/InboxFileCapture.h"
-#include "pinloom/core/LibraryRoot.h"
 #include "pinloom/core/SumatraPdfCommand.h"
 #include "pinloom/core/SumatraPdfForegroundCapture.h"
 #include "pinloom/core/PowerPointCommand.h"
@@ -71,14 +70,13 @@ private slots:
     void ranksAnchorLocatorMatchesByNameAliasTagAndMetadata();
     void validatesInboxFileRequests();
     void savesInboxFilesByStablePathAndSearchesMetadata();
-    void configuresDefaultLibraryRootWithoutFixedDrive();
-    void archivesInboxFilesAndRegistersLibraryRoots();
+    void archivesInboxFilesAndTagsFolders();
     void softDeletesAndRestoresAnchorsInSearch();
     void managesAnchorLibraryMetadataTagsPathsAndDuplicates();
     void managesAnchorLibraryLifecycleIntegrityHistoryAndAutoRelink();
     void clearsOnlyAnchorlessFileMetadata_data();
     void clearsOnlyAnchorlessFileMetadata();
-    void cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots();
+    void cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRetainedFolders();
     void archivesAnchorLibraryJsonAndPublishesAtomicChanges();
     void archivesResourcePins_data();
     void archivesResourcePins();
@@ -1142,12 +1140,9 @@ void CoreSmokeTest::validatesInboxFileRequests()
     folderRequest.mode = InboxFileArchiveMode::Copy;
     QCOMPARE(inboxFileSaveRequestError(folderRequest),
              QStringLiteral("Folders can only remain in their original location"));
-
-    InboxFileSaveRequest fileRootRequest;
-    fileRootRequest.filePath = filePath;
-    fileRootRequest.registerAsLibraryRoot = true;
-    QCOMPARE(inboxFileSaveRequestError(fileRootRequest),
-             QStringLiteral("Only a folder can be registered as a library root"));
+    folderRequest.mode = InboxFileArchiveMode::Link;
+    folderRequest.anchorName = QStringLiteral("Folder marker");
+    QCOMPARE(inboxFileSaveRequestError(folderRequest), QStringLiteral("A file anchor requires a regular file"));
 }
 
 void CoreSmokeTest::savesInboxFilesByStablePathAndSearchesMetadata()
@@ -1223,7 +1218,7 @@ void CoreSmokeTest::savesInboxFilesByStablePathAndSearchesMetadata()
     QCOMPARE(matchingPathCount, 1);
 }
 
-void CoreSmokeTest::archivesInboxFilesAndRegistersLibraryRoots()
+void CoreSmokeTest::archivesInboxFilesAndTagsFolders()
 {
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
@@ -1239,40 +1234,19 @@ void CoreSmokeTest::archivesInboxFilesAndRegistersLibraryRoots()
     QCOMPARE(source.write("board-pdf"), qint64(9));
     source.close();
 
-    QCOMPARE(defaultPinloomSyncRootPath(dataPath), normalizedLibraryRootPath(rootPath));
-    LibraryRoot syncRoot = makeLibraryRootForPath(rootPath, true);
-    QVERIFY(syncRoot.syncRoot);
-    QVERIFY(syncRoot.ignoredDirectoryNames.contains(QStringLiteral("_PinloomData")));
-    QVERIFY(libraryRootContainsPath(syncRoot, sourcePath));
-    QVERIFY(libraryRootIgnoresPath(syncRoot,
-                                   QDir(dataPath).filePath(QStringLiteral("pinloom.sqlite3"))));
-    QVERIFY(!libraryRootIgnoresPath(syncRoot, sourcePath));
-
     InMemoryLibraryRepository repository;
-    QVERIFY(repository.upsertLibraryRoot(syncRoot));
 
     InboxFileSaveRequest rootRequest;
     rootRequest.filePath = rootPath;
     rootRequest.name = QStringLiteral("Synchronized material");
     rootRequest.tags = {QStringLiteral("#source")};
-    rootRequest.registerAsLibraryRoot = true;
-    rootRequest.ignoredDirectoryNames = {QStringLiteral("Cache")};
     const InboxFileSaveResult rootResult = saveInboxFile(repository, rootRequest);
     QVERIFY2(rootResult.success(), qPrintable(rootResult.status));
     const std::optional<Resource> rootResource = repository.findResource(rootResult.resourceId);
     QVERIFY(rootResource.has_value());
     QCOMPARE(rootResource->kind, ResourceKind::Folder);
     QCOMPARE(rootResource->tags, QStringList{QStringLiteral("source")});
-    QVERIFY(!rootResource->explicitlyRetained);
-
-    const QList<LibraryRoot> roots = repository.libraryRoots();
-    QCOMPARE(roots.size(), 1);
-    QCOMPARE(roots.first().id, libraryRootIdForPath(rootPath));
-    QCOMPARE(roots.first().displayName, QStringLiteral("Synchronized material"));
-    QVERIFY(roots.first().syncRoot);
-    QVERIFY(roots.first().ignoredDirectoryNames.contains(QStringLiteral("_PinloomData")));
-    QVERIFY(roots.first().ignoredDirectoryNames.contains(QStringLiteral("Cache")));
-    QVERIFY(!repository.removeLibraryRoot(roots.first().id));
+    QVERIFY(rootResource->explicitlyRetained);
 
     InboxFileSaveRequest copyRequest;
     copyRequest.filePath = sourcePath;
@@ -1292,68 +1266,6 @@ void CoreSmokeTest::archivesInboxFilesAndRegistersLibraryRoots()
     QCOMPARE(copiedResource->kind, ResourceKind::Pdf);
     QCOMPARE(copiedResource->location, copyResult.filePath);
     QCOMPARE(copiedResource->tags, QStringList{QStringLiteral("managed")});
-}
-
-void CoreSmokeTest::configuresDefaultLibraryRootWithoutFixedDrive()
-{
-    QTemporaryDir dir;
-    QVERIFY(dir.isValid());
-
-    const QString ordinaryDataPath = dir.filePath(QStringLiteral("PinloomData"));
-    QVERIFY(QDir().mkpath(ordinaryDataPath));
-    QVERIFY(defaultPinloomSyncRootPath(ordinaryDataPath).isEmpty());
-
-    const QString inferredRootPath = dir.filePath(QStringLiteral("PortableRoot"));
-    const QString inferredDataPath =
-        QDir(inferredRootPath).filePath(QStringLiteral("_PinloomData"));
-    QVERIFY(QDir().mkpath(inferredDataPath));
-    QCOMPARE(defaultPinloomSyncRootPath(inferredDataPath),
-             normalizedLibraryRootPath(inferredRootPath));
-
-    const QString previousRootPath = dir.filePath(QStringLiteral("PreviousRoot"));
-    const QString selectedRootPath = dir.filePath(QStringLiteral("SelectedRoot"));
-    QVERIFY(QDir().mkpath(previousRootPath));
-    QVERIFY(QDir().mkpath(selectedRootPath));
-
-    InMemoryLibraryRepository repository;
-    LibraryRoot previousRoot = makeLibraryRootForPath(previousRootPath, true);
-    previousRoot.displayName = QStringLiteral("Previous default");
-    QVERIFY(repository.upsertLibraryRoot(previousRoot));
-
-    LibraryRoot selectedRoot = makeLibraryRootForPath(selectedRootPath);
-    selectedRoot.displayName = QStringLiteral("Cloud library");
-    selectedRoot.ignoredDirectoryNames = {QStringLiteral("Cache")};
-    QVERIFY(repository.upsertLibraryRoot(selectedRoot));
-
-    QString error;
-    QVERIFY2(configureDefaultLibraryRoot(repository, selectedRootPath, &error),
-             qPrintable(error));
-    const std::optional<LibraryRoot> configured =
-        repository.findLibraryRoot(libraryRootIdForPath(selectedRootPath));
-    QVERIFY(configured.has_value());
-    QVERIFY(configured->syncRoot);
-    QVERIFY(configured->enabled);
-    QCOMPARE(configured->displayName, QStringLiteral("Cloud library"));
-    QVERIFY(configured->ignoredDirectoryNames.contains(QStringLiteral("Cache")));
-    QVERIFY(configured->ignoredDirectoryNames.contains(QStringLiteral("_PinloomData")));
-
-    const std::optional<LibraryRoot> demoted =
-        repository.findLibraryRoot(libraryRootIdForPath(previousRootPath));
-    QVERIFY(demoted.has_value());
-    QVERIFY(!demoted->syncRoot);
-    QVERIFY(repository.removeLibraryRoot(demoted->id));
-
-    QVERIFY2(configureDefaultLibraryRoot(repository, {}, &error), qPrintable(error));
-    const std::optional<LibraryRoot> cleared =
-        repository.findLibraryRoot(libraryRootIdForPath(selectedRootPath));
-    QVERIFY(cleared.has_value());
-    QVERIFY(!cleared->syncRoot);
-
-    const QString missingRootPath = dir.filePath(QStringLiteral("MissingRoot"));
-    QVERIFY(!configureDefaultLibraryRoot(repository, missingRootPath, &error));
-    QVERIFY(error.contains(QStringLiteral("does not exist")));
-    QCOMPARE(repository.libraryRoots().size(), 1);
-    QVERIFY(!repository.libraryRoots().first().syncRoot);
 }
 
 void CoreSmokeTest::softDeletesAndRestoresAnchorsInSearch()
@@ -1835,7 +1747,7 @@ void CoreSmokeTest::clearsOnlyAnchorlessFileMetadata()
     repository.removeChangeListener(listener);
 }
 
-void CoreSmokeTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots()
+void CoreSmokeTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRetainedFolders()
 {
     QTemporaryDir directory;
     QVERIFY(directory.isValid());
@@ -1871,21 +1783,20 @@ void CoreSmokeTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots()
     Resource pinned = resourceWithTrashedAnchor(QStringLiteral("pinned"), originalPath);
     Resource retained = resourceWithTrashedAnchor(QStringLiteral("retained"), originalPath);
     retained.explicitlyRetained = true;
-    Resource rootBacked = resourceWithTrashedAnchor(QStringLiteral("root-backed"),
+    Resource retainedFolder = resourceWithTrashedAnchor(QStringLiteral("retained-folder"),
                                                      rootPath,
                                                      ResourceKind::Folder);
+    retainedFolder.explicitlyRetained = true;
 
     InMemoryLibraryRepository repository;
-    for (const Resource &resource : {unmarked, aliasMarked, tagMarked, pinned, retained, rootBacked}) {
+    for (const Resource &resource : {unmarked, aliasMarked, tagMarked, pinned, retained, retainedFolder}) {
         QVERIFY(repository.upsertResource(resource));
     }
     QVERIFY(repository.setResourcePinned(pinned.id, true));
-    const LibraryRoot root = makeLibraryRootForPath(rootPath);
-    QVERIFY(repository.upsertLibraryRoot(root));
 
     AnchorLibraryManagementService service(repository);
     QList<AnchorReference> references;
-    for (const Resource &resource : {unmarked, aliasMarked, tagMarked, pinned, retained, rootBacked}) {
+    for (const Resource &resource : {unmarked, aliasMarked, tagMarked, pinned, retained, retainedFolder}) {
         references.append({resource.id, resource.anchors.first()});
     }
     const AnchorLibraryOperationResult result = service.permanentlyDeleteAnchors(references);
@@ -1898,13 +1809,11 @@ void CoreSmokeTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots()
                                       tagMarked.id,
                                       pinned.id,
                                       retained.id,
-                                      rootBacked.id}) {
+                                      retainedFolder.id}) {
         const std::optional<Resource> stored = repository.findResource(resourceId);
         QVERIFY(stored.has_value());
         QVERIFY(stored->anchors.isEmpty());
     }
-    QCOMPARE(repository.libraryRoots().size(), 1);
-    QCOMPARE(repository.libraryRoots().first().id, root.id);
 
     const ResourceUsage noUsage{QStringLiteral("inbox:file:internal-shell")};
     Resource internalShell;
@@ -1916,7 +1825,7 @@ void CoreSmokeTest::cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRoots()
     QVERIFY(!shouldProvideAnchorLibraryResource(retainedOnly,
                                                 ResourceUsage{retainedOnly.id}));
     QVERIFY(!shouldCleanupAnchorLibraryResource(retainedOnly,
-                                                ResourceUsage{retainedOnly.id}, {}));
+                                                ResourceUsage{retainedOnly.id}));
 }
 
 void CoreSmokeTest::archivesAnchorLibraryJsonAndPublishesAtomicChanges()

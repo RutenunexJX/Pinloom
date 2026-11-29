@@ -48,7 +48,6 @@ struct ClipLibraryWindowOptions {
     std::function<bool(const QString &clipId, QString *error)> deleteClipHandler;
     std::function<bool(const QString &clipId, QString *error)> restoreClipHandler;
     std::function<bool(const QString &clipId, QString *error)> permanentlyDeleteClipHandler;
-    std::function<bool(const QString &clipId, QString *error)> openSourceHandler;
     QSettings *settings = nullptr;
     // Optional synchronous diagnostics; excludes provider I/O and deferred paint.
     std::function<void(const ClipLibraryRefreshMetrics &)> refreshMetricsHandler;
@@ -78,7 +77,6 @@ public:
     bool deleteSelectedClip(bool requireConfirmation = true);
     bool restoreSelectedClip();
     bool permanentlyDeleteSelectedClip(bool requireConfirmation = true);
-    bool openSelectedSource();
 
 protected:
     void showEvent(QShowEvent *event) override;

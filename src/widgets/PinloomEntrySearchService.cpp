@@ -1,6 +1,7 @@
 #include "pinloom/widgets/PinloomEntrySearchService.h"
 
 #include "pinloom/core/AnchorLocator.h"
+#include "pinloom/core/InboxFileCapture.h"
 
 #include <algorithm>
 
@@ -111,7 +112,9 @@ QList<PinloomEntry> PinloomEntrySearchService::search(
         target.anchor = result.matchedAnchor;
 
         PinloomEntry entry = entryFromOpenTarget(target);
+        entry.belongsToInbox = isInboxResource(result.resource);
         if (!result.matchedAnchor.has_value()) {
+            if (entry.belongsToInbox) entry.type = PinloomEntryType::Inbox;
             entry.aliases = result.resource.aliases;
             entry.tags = result.resource.tags;
             const std::optional<ResourceUsage> usage = result.resourceUsageLoaded

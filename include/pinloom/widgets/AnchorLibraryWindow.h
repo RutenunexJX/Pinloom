@@ -49,6 +49,7 @@ struct AnchorLibraryWindowOptions {
     QSettings *settings = nullptr;
     QString automaticBackupDirectory;
     std::function<QList<AnchorLibraryFile>()> filesProvider;
+    std::function<QString(QWidget *)> addFilesHandler;
     std::function<bool(const AnchorLibraryFile &file,
                        const AnchorLibraryAnchor &anchor,
                        QString *status)> anchorJumpHandler;

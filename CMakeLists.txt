@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Pinloom
-    VERSION 0.4.22
+    VERSION 0.4.23
     DESCRIPTION "Personal and engineering material locator"
     LANGUAGES CXX
 )
@@ -80,7 +80,6 @@ add_library(pinloom_core STATIC
     include/pinloom/core/GlobalIdentity.h
     include/pinloom/core/InboxFileCapture.h
     include/pinloom/core/InMemoryLibraryRepository.h
-    include/pinloom/core/LibraryRoot.h
     include/pinloom/core/ResourceNormalization.h
     include/pinloom/core/LibraryRepository.h
     include/pinloom/core/ManualPdfAnchorCreation.h
@@ -115,7 +114,6 @@ add_library(pinloom_core STATIC
     src/core/GlobalIdentity.cpp
     src/core/InboxFileCapture.cpp
     src/core/InMemoryLibraryRepository.cpp
-    src/core/LibraryRoot.cpp
     src/core/LibraryRepository.cpp
     src/core/ResourceNormalization.cpp
     src/core/ManualPdfAnchorCreation.cpp
@@ -169,7 +167,6 @@ add_library(pinloom_clip_core STATIC
     include/pinloom/clip/ClipHotkeyService.h
     include/pinloom/clip/HyperHotkeyService.h
     include/pinloom/clip/ClipInsertionService.h
-    include/pinloom/clip/ObsidianClipStore.h
     include/pinloom/clip/PersistentClipService.h
     include/pinloom/clip/ClipRepository.h
     include/pinloom/clip/ClipSearch.h
@@ -180,7 +177,7 @@ add_library(pinloom_clip_core STATIC
     src/clip/ClipHotkeyService.cpp
     src/clip/HyperHotkeyService.cpp
     src/clip/ClipInsertionService.cpp
-    src/clip/ObsidianClipStore.cpp
+    src/clip/LegacyClipMigration.cpp
     src/clip/PersistentClipService.cpp
     src/clip/ClipRepository.cpp
     src/clip/ClipSearch.cpp
@@ -212,6 +209,7 @@ endif()
 add_library(pinloom_application STATIC
     include/pinloom/application/NativePdfCapture.h
     src/application/NativePdfCapture.cpp
+    src/application/DeskGridPdfTarget.cpp
     include/pinloom/application/CommandService.h
     include/pinloom/application/CommandTransport.h
     src/application/CommandService.cpp
@@ -246,7 +244,6 @@ add_library(pinloom_widgets STATIC
     include/pinloom/widgets/ClipCaptureDialog.h
     include/pinloom/widgets/ClipLibraryWindow.h
     include/pinloom/widgets/ClipQuickPicker.h
-    include/pinloom/widgets/LibraryRootWindow.h
     include/pinloom/widgets/MainPanelHotkey.h
     include/pinloom/widgets/ManualPdfAnchorDialog.h
     include/pinloom/widgets/PinloomCommandPanel.h
@@ -267,7 +264,6 @@ add_library(pinloom_widgets STATIC
     src/widgets/ClipResidentHost.cpp
     src/widgets/ClipLibraryWindow.cpp
     src/widgets/ClipQuickPicker.cpp
-    src/widgets/LibraryRootWindow.cpp
     src/widgets/AnchorLibraryWindow.cpp
     src/widgets/AnchorLibraryUi.cpp
     src/widgets/PdfLocatorPreviewRenderer.cpp
@@ -345,6 +341,12 @@ endif()
 
 enable_testing()
 
+if(WIN32)
+    # This desktop integration test takes an explicitly built paired reader and an evidence directory.
+    add_executable(pinloom_deskgrid_pdf_native_test EXCLUDE_FROM_ALL tests/deskgrid_pdf_session_native.cpp)
+    target_link_libraries(pinloom_deskgrid_pdf_native_test PRIVATE pinloom_core Qt6::Widgets Qt6::Network version user32)
+endif()
+
 cmake_path(GET CMAKE_CXX_COMPILER PARENT_PATH PINLOOM_CXX_RUNTIME_DIR)
 
 function(pinloom_add_test target)
@@ -378,7 +380,7 @@ add_executable(pinloom_native_pdf_capture_test tests/native_pdf_capture_test.cpp
 target_link_libraries(pinloom_native_pdf_capture_test PRIVATE pinloom_application Qt6::Test)
 pinloom_add_test(pinloom_native_pdf_capture_test)
 target_link_libraries(pinloom_cli_contract_test PRIVATE pinloom_application Qt6::Test)
-add_dependencies(pinloom_cli_contract_test pinloom_cli)
+add_dependencies(pinloom_cli_contract_test pinloom_cli pinloom_app)
 pinloom_add_test(pinloom_cli_contract_test)
 
 add_executable(pinloom_ui_performance_test tests/ui_performance_test.cpp)
@@ -506,6 +508,7 @@ target_link_libraries(pinloom_widget_smoke_test
         Qt6::Test
 )
 
+add_dependencies(pinloom_widget_smoke_test pinloom_cli)
 pinloom_add_test(pinloom_widget_smoke_test)
 
 add_executable(pinloom_pdf_locator_preview_test tests/pdf_locator_preview_test.cpp)

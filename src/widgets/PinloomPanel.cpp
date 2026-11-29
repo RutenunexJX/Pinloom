@@ -1896,7 +1896,8 @@ bool PinloomPanel::activateOpenTarget(const PinloomOpenTarget &target)
         return true;
     }
 
-    if (target.anchor && (isExcelAnchor(*target.anchor) || isVisioAnchor(*target.anchor)
+    if (target.anchor && (anchorLocatorType(*target.anchor) == QLatin1String("file.open")
+                          || isExcelAnchor(*target.anchor) || isVisioAnchor(*target.anchor)
                           || isWordAnchor(*target.anchor) || isPowerPointAnchor(*target.anchor))) {
         return openService_->open(target, this);
     }

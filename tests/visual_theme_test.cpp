@@ -1,7 +1,6 @@
 #include "pinloom/widgets/PinloomUiControls.h"
 #include "pinloom/widgets/AnchorLibraryWindow.h"
 #include "pinloom/widgets/ClipLibraryWindow.h"
-#include "pinloom/widgets/LibraryRootWindow.h"
 #include "pinloom/widgets/ManualPdfAnchorDialog.h"
 #include "pinloom/widgets/PinloomCommandPanel.h"
 #include "pinloom/widgets/PinloomSettingsDialog.h"
@@ -204,23 +203,18 @@ void VisualThemeTest::commandNamespacesKeepDistinctAccessibleAccents()
     applyPinloomVisualTheme(*qApp, PinloomVisualScheme::Light);
     PinloomCommandPanel panel;
 
-    panel.setCommandText(QStringLiteral("k"));
+    const auto accent = [&panel](const QString &command) {
+        panel.setCommandText(command);
+        QImage image(panel.size(), QImage::Format_RGB32);
+        panel.render(&image, QPoint(), {}, QWidget::DrawWindowBackground);
+        return image.pixelColor(1, image.height() / 2);
+    };
+    QCOMPARE(accent("k"), QColor("#2563eb"));
     QCOMPARE(panel.theme(), PinloomCommandTheme::Anchor);
-    const QString anchorStyle = panel.styleSheet();
-    QVERIFY(anchorStyle.contains(QStringLiteral("#2563eb"), Qt::CaseInsensitive));
-
-    panel.setCommandText(QStringLiteral("c"));
+    QCOMPARE(accent("c"), QColor("#0f766e"));
     QCOMPARE(panel.theme(), PinloomCommandTheme::Clip);
-    const QString clipStyle = panel.styleSheet();
-    QVERIFY(clipStyle.contains(QStringLiteral("#0f766e"), Qt::CaseInsensitive));
-
-    panel.setCommandText(QStringLiteral("i"));
+    QCOMPARE(accent("i"), QColor("#b45309"));
     QCOMPARE(panel.theme(), PinloomCommandTheme::Inbox);
-    const QString inboxStyle = panel.styleSheet();
-    QVERIFY(inboxStyle.contains(QStringLiteral("#b45309"), Qt::CaseInsensitive));
-    QVERIFY(anchorStyle != clipStyle);
-    QVERIFY(clipStyle != inboxStyle);
-    QVERIFY(anchorStyle != inboxStyle);
 }
 
 void VisualThemeTest::majorSurfacesExposeRolesAndAccessibleFocusTargets()
@@ -231,14 +225,12 @@ void VisualThemeTest::majorSurfacesExposeRolesAndAccessibleFocusTargets()
     PinloomCommandPanel commandPanel;
     ClipLibraryWindow clipLibrary;
     AnchorLibraryWindow anchorLibrary({});
-    LibraryRootWindow rootLibrary({});
     ManualPdfAnchorDialog pdfDialog;
     PinloomSettingsDialog settingsDialog(PinloomAppSettings{});
 
     for (QWidget *surface : {static_cast<QWidget *>(&commandPanel),
                              static_cast<QWidget *>(&clipLibrary),
                              static_cast<QWidget *>(&anchorLibrary),
-                             static_cast<QWidget *>(&rootLibrary),
                              static_cast<QWidget *>(&pdfDialog),
                              static_cast<QWidget *>(&settingsDialog)}) {
         QCOMPARE(surface->property("pinloomRole").toString(),
@@ -253,26 +245,17 @@ void VisualThemeTest::majorSurfacesExposeRolesAndAccessibleFocusTargets()
         QStringLiteral("clipLibraryTable"));
     auto *anchorTable = anchorLibrary.findChild<Pinloom::Ui::Table *>(
         QStringLiteral("anchorLibraryAnchorTable"));
-    auto *rootTable = rootLibrary.findChild<Pinloom::Ui::Table *>(
-        QStringLiteral("libraryRootTable"));
     QVERIFY(commandEdit);
     QVERIFY(commandResults);
     QVERIFY(clipTable);
     QVERIFY(anchorTable);
-    QVERIFY(rootTable);
     QVERIFY(commandEdit->focusPolicy() != Qt::NoFocus);
     QVERIFY(commandResults->focusPolicy() != Qt::NoFocus);
     QVERIFY(!commandEdit->accessibleName().isEmpty());
     QVERIFY(!commandResults->accessibleName().isEmpty());
     QVERIFY(!clipTable->accessibleName().isEmpty());
     QVERIFY(!anchorTable->accessibleName().isEmpty());
-    QVERIFY(!rootTable->accessibleName().isEmpty());
 
-    auto *jumpButton = rootLibrary.findChild<QPushButton *>(
-        QStringLiteral("libraryRootSaveButton"));
-    QVERIFY(jumpButton);
-    QCOMPARE(jumpButton->property("pinloomControl").toString(),
-             QStringLiteral("primary"));
     auto *settingsButtons = settingsDialog.findChild<Pinloom::Ui::DialogButtonBox *>(
         QStringLiteral("settingsButtons"));
     QVERIFY(settingsButtons);

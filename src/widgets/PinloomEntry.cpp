@@ -68,6 +68,7 @@ PinloomEntry entryFromOpenTarget(const PinloomOpenTarget &target)
 {
     PinloomEntry entry;
     entry.resourceId = target.resourceId;
+    entry.belongsToInbox = isInboxResourceId(target.resourceId);
     entry.clipId = target.clipId;
     entry.resourceKind = target.resourceKind;
     entry.location = target.location;
@@ -98,7 +99,7 @@ PinloomEntry entryFromOpenTarget(const PinloomOpenTarget &target)
             ? target.location
             : target.anchor->targetFile;
     } else {
-        entry.type = isInboxResourceId(target.resourceId)
+        entry.type = entry.belongsToInbox
             ? PinloomEntryType::Inbox
             : PinloomEntryType::FileResource;
         entry.id = target.resourceId.trimmed().isEmpty()

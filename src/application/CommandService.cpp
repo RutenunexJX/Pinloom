@@ -8,7 +8,6 @@
 #include "pinloom/core/Version.h"
 #include "pinloom/clip/ClipSearch.h"
 #include "pinloom/clip/ClipAction.h"
-#include "pinloom/clip/ObsidianClipStore.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
@@ -124,21 +123,12 @@ const QMap<QString, Spec> &specs()
                               {"ttlSeconds", QJsonObject{{"type", "integer"}, {"minimum", 1}, {"maximum", 31536000}}}},
                               {"keep", "ttlSeconds"}, true);
         auto inbox = metadata;
+        inbox.insert("anchorName", s);
         inbox.insert("path", s); inbox.insert("mode", choice({"link", "copy", "move"})); inbox.insert("destination", s);
         add("inbox.add", inbox, {"path"}, true);
-        add("root.list");
-        QJsonObject root{{"path", s}, {"displayName", s}, {"enabled", b}, {"ignoredDirectoryNames", a}};
-        add("root.register", root, {"path"}, true);
-        root.remove("path"); root.insert("id", id);
-        add("root.update", root, {"id"}, true);
-        add("root.remove", {{"id", id}}, {"id"}, true);
-        auto rootQuery = search;
-        rootQuery.remove("kind"); rootQuery.insert("id", id);
-        add("root.query", rootQuery, {"id"});
-        add("root.files", {{"id", id}, {"relativePath", s}, {"limit", search["limit"]}}, {"id"});
         add("library.export", {{"path", s}, {"overwrite", b}, {"dryRun", b}}, {"path"});
         add("library.import", {{"path", s}, {"mode", choice({"merge", "replace"})}}, {"path", "mode"}, true);
-        const QJsonObject view{{"view", choice({"anchors", "anchors_trash", "clips", "history", "trash", "roots", "command"})},
+        const QJsonObject view{{"view", choice({"anchors", "anchors_trash", "clips", "history", "trash", "command"})},
                                {"query", s}, {"resourceId", id}, {"anchorId", id}, {"clipId", id}};
         add("view.open", view, {"view"}, false, true);
         add("view.inspect", {}, {}, false, true);
@@ -199,12 +189,6 @@ QList<Resource> resources(ILibraryRepository &repository)
     std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
     return result;
 }
-QJsonObject rootJson(const LibraryRoot &root)
-{
-    return {{"id", root.id}, {"path", root.path}, {"displayName", root.displayName}, {"enabled", root.enabled},
-            {"syncRoot", root.syncRoot}, {"ignoredDirectoryNames", array(root.ignoredDirectoryNames)},
-            {"updatedAt", root.updatedAt.toUTC().toString(Qt::ISODateWithMs)}};
-}
 QJsonObject versioned(QJsonObject object)
 {
     object.insert("version", digest(object)); return object;
@@ -213,19 +197,15 @@ struct PreviewLibrary {
     SharedInMemoryGlobalIdentityRegistry identities = createInMemoryGlobalIdentityRegistry();
     InMemoryLibraryRepository library{identities};
     InMemoryClipRepository clips{identities};
-    ObsidianClipStore store;
-    PersistentClipService persistent{clips, store};
+    PersistentClipService persistent{clips};
     PreviewLibrary(ILibraryRepository &source, const QList<Clip> &saved)
     {
         const auto snapshot = resources(source);
         if (!library.applyBatch({snapshot})) fail("storage_error", library.lastError(), 6);
-        for (const auto &root : source.libraryRoots()) library.upsertLibraryRoot(root);
         for (const auto &item : snapshot)
             if (const auto usage = source.resourceUsage(item.id)) library.setResourcePinned(item.id, usage->pinned);
-        for (auto clip : saved) {
+        for (const auto &clip : saved) {
             if (clip.state == ClipState::Temporary) continue;
-            // Only the preview repository is local; no archive files are written.
-            clip.storageBackend = ClipStorageBackend::Local;
             if (!clips.upsertPersistentClip(clip)) fail("identity_conflict", clips.lastError(), 4);
         }
     }
@@ -306,7 +286,7 @@ QJsonObject commandCapabilities()
             {"pathBase", "Caller working directory; library path is always explicit"},
             {"dryRun", "No mutation. Versions still checked. External file permissions/adapters are not guaranteed by preview."},
             {"openStates", array({"queued", "running", "open_requested", "located", "failed", "cancelled"})},
-            {"locatorTypes", array({"manual", "file.line", "zeroslack.source", "url.fragment", "text.heading", "text.block",
+            {"locatorTypes", array({"manual", "file.open", "file.line", "zeroslack.source", "url.fragment", "text.heading", "text.block",
                                       "pdf.page", "pdf.region", "sumatrapdf.page", "sumatrapdf.rect", "sumatrapdf.search", "sumatrapdf.text",
                                       "excel.range", "excel.name", "word.bookmark", "powerpoint.shape", "visio.shape"})}};
 }
@@ -316,7 +296,7 @@ QJsonObject clipCommandJson(const Clip &clip)
             {"aliases", array(clip.aliases)}, {"tags", array(clip.tags)}, {"pinned", clip.pinned},
             {"state", clip.state == ClipState::Temporary ? "history" : clip.state == ClipState::Saved ? "saved" : "trash"},
             {"action", clip.actionType == ClipActionType::InsertText ? "insert_text" : "open_web_url"},
-            {"storage", clip.storageBackend == ClipStorageBackend::Local ? "local" : "obsidian"},
+            {"storage", "local"},
             {"sourceUri", clip.sourceUri}, {"createdAt", clip.createdAt.toUTC().toString(Qt::ISODateWithMs)},
             {"updatedAt", clip.updatedAt.toUTC().toString(Qt::ISODateWithMs)},
             {"expiresAt", clip.expiresAt.toUTC().toString(Qt::ISODateWithMs)}};
@@ -339,9 +319,6 @@ QString CommandService::libraryVersion() const
     auto clips = clips_.clips();
     std::sort(clips.begin(), clips.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
     for (const auto &clip : clips) values.append(clipCommandJson(clip));
-    auto roots = library_.libraryRoots();
-    std::sort(roots.begin(), roots.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
-    for (const auto &root : roots) values.append(rootJson(root));
     return digest(values);
 }
 
@@ -496,29 +473,17 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
         });
         return operations_[operation];
     }
-    if (method == "search" || method == "root.query") {
+    if (method == "search") {
         SearchQuery query(p["query"].toString());
         const int limit = p["limit"].toInt(50);
         query.limit = limit + 1;
         query.includeDeleted = p["scope"].toString() == "all" || p["scope"].toString() == "trash";
         query.deletedOnly = p["scope"].toString() == "trash";
         query.requiredTags = strings(p["tags"]);
-        if (method == "root.query") {
-            const auto root = library_.findLibraryRoot(id);
-            if (!root) fail("not_found", "Registered root was not found", 3);
-            if (!root->enabled) fail("invalid_state", "Registered root is disabled", 4);
-            query.requiredLocationPrefixes = {root->path};
-            query.limit = 0;
-        }
         QJsonArray items;
         const auto kind = p["kind"].toString("all");
         if (kind != "clips") {
             for (const auto &hit : library_.search(query)) {
-                if (method == "root.query") {
-                    const auto root = library_.findLibraryRoot(id);
-                    const auto path = canonicalLibraryPath(hit.resource.location);
-                    if (!libraryRootContainsPath(*root, path) || libraryRootIgnoresPath(*root, path)) continue;
-                }
                 if (kind == "anchors" && !hit.matchedAnchor) continue;
                 if (kind == "files" && hit.matchedAnchor) continue;
                 auto item = QJsonObject{{"kind", hit.matchedAnchor ? "anchor" : "resource"},
@@ -531,7 +496,7 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
                 if (items.size() > limit) break;
             }
         }
-        if (method != "root.query" && (kind == "all" || kind == "clips") && items.size() <= limit) {
+        if ((kind == "all" || kind == "clips") && items.size() <= limit) {
             ClipSearchOptions options;
             options.includeDeleted = query.includeDeleted;
             options.includeSaved = !query.deletedOnly;
@@ -699,7 +664,6 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
             clip.preview = clip.text.simplified().left(160);
             clip.contentHash = QString::fromLatin1(QCryptographicHash::hash(clip.text.toUtf8(), QCryptographicHash::Sha256).toHex());
             clip.sizeBytes = clip.text.toUtf8().size();
-            if (dry) clip.storageBackend = ClipStorageBackend::Local;
             if (!target.saveClip(clip, &error)) fail("identity_or_storage_conflict", error, 4);
         } else if (method == "clip.purge") {
             if (!target.permanentlyRemove(id, &error)) fail("storage_error", error, 6);
@@ -710,6 +674,7 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
     }
     if (method == "inbox.add") {
         InboxFileSaveRequest request;
+        request.anchorName = p["anchorName"].toString();
         request.filePath = absolutePath(p["path"].toString(), base);
         request.name = p["name"].toString(); request.aliases = strings(p["aliases"]); request.tags = strings(p["tags"]);
         request.pinned = p["pinned"].toBool();
@@ -720,9 +685,10 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
         if (!error.isEmpty()) fail("invalid_argument", error);
         const auto path = request.mode == InboxFileArchiveMode::Link ? request.filePath
             : managedInboxFilePath(request.filePath, request.managedLibraryDirectory);
-        const auto resourceId = inboxResourceIdForPath(path);
-        const auto existing = library_.findResource(resourceId);
+        const auto existing = findFileResource(library_, path);
+        const auto resourceId = existing ? existing->id : inboxResourceIdForPath(path);
         precondition(p, existing ? resourceVersion(*existing) : "absent");
+        if (existing && existing->deleted) fail("invalid_state", "Restore this file from Trash before editing it", 4);
         if (mode != "link" && path != request.filePath && QFileInfo::exists(path))
             fail("destination_exists", "Choose a destination without an existing file", 4);
         if (dry) {
@@ -736,57 +702,6 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
         const auto saved = saveInboxFile(library_, request);
         if (!saved.success()) fail("storage_error", saved.status, 6);
         return resourceResult(requireResource(saved.resourceId));
-    }
-    if (method == "root.list") {
-        QJsonArray items;
-        for (const auto &root : library_.libraryRoots()) items.append(versioned(rootJson(root)));
-        return {{"items", items}};
-    }
-    if (method == "root.files") {
-        const auto root = library_.findLibraryRoot(id);
-        if (!root) fail("not_found", "Registered root was not found", 3);
-        if (!root->enabled) fail("invalid_state", "Registered root is disabled", 4);
-        const auto path = canonicalLibraryPath(QDir(root->path).filePath(p["relativePath"].toString(".")));
-        if (!QFileInfo(path).isDir() || !libraryRootContainsPath(*root, path) || libraryRootIgnoresPath(*root, path))
-            fail("outside_root", "Directory must exist inside the enabled registered root and not be ignored", 4);
-        QJsonArray items;
-        const int limit = p["limit"].toInt(50);
-        // Deliberately one directory, never recursive indexing.
-        QDirIterator entries(path, QDir::AllEntries | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-        while (entries.hasNext()) {
-            entries.next();
-            const auto entry = entries.fileInfo();
-            if (libraryRootIgnoresPath(*root, entry.absoluteFilePath())) continue;
-            items.append(QJsonObject{{"name", entry.fileName()}, {"path", entry.absoluteFilePath()}, {"directory", entry.isDir()}});
-            if (items.size() > limit) break;
-        }
-        const bool more = items.size() > limit;
-        if (more) items.removeLast();
-        return {{"items", items}, {"truncated", more}, {"rootId", id}, {"path", path}};
-    }
-    if (method.startsWith("root.")) {
-        LibraryRoot root;
-        if (method == "root.register") {
-            const auto path = canonicalLibraryPath(absolutePath(p["path"].toString(), base));
-            if (!QFileInfo(path).isDir()) fail("invalid_argument", "Root must be an existing directory");
-            root = makeLibraryRootForPath(path);
-            if (library_.findLibraryRoot(root.id)) fail("identity_conflict", "Root already registered; use root.update", 4);
-            precondition(p, "absent");
-        } else {
-            const auto existing = library_.findLibraryRoot(id);
-            if (!existing) fail("not_found", "Registered root was not found", 3);
-            root = *existing;
-            precondition(p, digest(rootJson(root)));
-        }
-        if (p.contains("displayName")) root.displayName = p["displayName"].toString();
-        if (p.contains("enabled")) root.enabled = p["enabled"].toBool();
-        if (p.contains("ignoredDirectoryNames")) root.ignoredDirectoryNames = strings(p["ignoredDirectoryNames"]);
-        if (root.syncRoot && !root.ignoredDirectoryNames.contains("_PinloomData")) root.ignoredDirectoryNames.append("_PinloomData");
-        root.updatedAt = QDateTime::currentDateTimeUtc();
-        if (!dry && !(method == "root.remove" ? library_.removeLibraryRoot(id) : library_.upsertLibraryRoot(root)))
-            fail("storage_error", library_.lastError(), 6);
-        if (method == "root.remove") return {{"id", id}, {"state", "unregistered"}};
-        return versioned(rootJson(dry ? root : *library_.findLibraryRoot(root.id)));
     }
     if (method == "library.export" || method == "library.import") {
         const auto path = absolutePath(p["path"].toString(), base);

@@ -1,14 +1,15 @@
 # Paired SumatraPDF maintenance
 
-Pinloom 0.4.19 is distributed with SumatraPDF 3.6.1, customization `pinloom.2`.
-`integrations/sumatra/source.json` pins the upstream revision, exact customized
-release commit and complete customization patch hash. The corresponding source
-archive and build inputs accompany each paired package.
+Pinloom 0.4.23 ships the SumatraPDF 3.6.1 `pinloom.2` reader with the
+`deskgrid.pinloom/v1` integration. `integrations/sumatra/source.json` records
+the upstream and customized base revisions, base patch, final executable hash
+and complete source archive hash. The original PDF preview runtime uses the
+customized base revision.
 The standalone reader source remains on `codex/pinloom-native-capture` in the independent SumatraPDF checkout.
 The Pinloom repository stores the customization patch and build inputs. Each
-published release's `reader/source/SumatraPDF-source.zip` contains that release's
-corresponding reader source and vendored dependencies; it does not include later
-uncommitted candidate changes.
+published release's `reader/source/SumatraPDF-source.zip` contains the
+corresponding reader source and vendored dependencies. The 0.4.23 archive
+includes the DeskGrid changes and their generated Visual Studio projects.
 Do not push Pinloom customizations to the official SumatraPDF upstream remote.
 
 ## Operation
@@ -69,6 +70,52 @@ rectangle, page, search and legacy text locators remain supported.
 
 The official automatic update check is disabled in this customization. Its manual update command explains that updates come with Pinloom, preventing it from installing an uncustomized official binary.
 Retain the reader's upstream license, copyright and dependency notices. The source archive, build inputs, patches and release checksums accompany each paired release. Existing Pinloom licensing is unchanged.
+
+## DeskGrid PDF nodes on Windows
+
+DeskGrid launches the paired package's **reader/SumatraPDF.exe** directly. The Windows version string
+**DeskGridSession** in **040904b0** is **deskgrid.pinloom/v1**. The launched process owns the local pipe
+connection and the full Sumatra frame returned in **ready**. Each node gets its own process. An ordinary
+reader launch retains its existing profile and instance reuse behavior.
+
+Pass **--deskgrid-session**, the local endpoint name and the absolute PDF path as separate arguments.
+For a named page, rectangle or native text selection, append **--deskgrid-locator** and one compact
+JSON argument. The locator uses the existing Pinloom library directory and stable anchor ID.
+
+~~~json
+{"library":"D:\\Library\\Pinloom","anchorId":"existing-anchor-id"}
+~~~
+
+An optional **resourceId** disambiguates a legacy library containing the same anchor ID under multiple
+resources. The paired **pinloom_cli.exe** resolves the locator against the anchor database in SQLite
+read-only mode. The reader verifies the requested page and bounds, and re-extracts native text at its
+saved glyph endpoints. Signed locators also require the captured PDF path, size and modification time.
+Legacy page and rectangle anchors are checked against the current document geometry. An unavailable
+PDF, password prompt, deleted anchor, changed signature or invalid selection returns an error to the node.
+
+The stream uses newline-delimited UTF-8 JSON. The reader checks the pipe server PID against the HWND
+owner in **attach**. The initial child is hidden until **activate**. **layout** uses the native parent
+client area. **suspend** retains the same reader, its selection, zoom, page, scroll offsets and any
+capture card. Re-entering a named node also checks whether the anchor still resolves to the same
+selection. State lasts for the lifetime of that node process. **close** uses the reader's save/cancel
+flow. On **release** or disconnection a clean reader exits. A pending capture, modal dialog or modified
+annotation keeps the same frame alive for the user to finish. Concurrent readers reserve separate
+profile slots. Capture drafts are recoverable in their slot under **deskgrid-reader-profiles**.
+
+Build the reader from the source archive recorded above. The package also supplies
+`reader/source/Build-DeskGridReader.ps1` and its `deskgrid` files. From the Pinloom
+checkout, use an isolated build directory.
+
+~~~powershell
+.\integrations\sumatra\Build-DeskGridReader.ps1 -SourceArchive <paired-SumatraPDF-source.zip> -BuildDirectory build\deskgrid-pdf-session
+cmake --build build/file-open --target pinloom_cli pinloom_deskgrid_pdf_native_test
+~~~
+
+The reader output is **reader-source/out/rel64/SumatraPDF.exe** under the chosen build directory.
+For testing, stage it at **reader/SumatraPDF.exe** beside a parent directory containing the matching CLI,
+Qt runtime and SQLite driver. Run **pinloom_deskgrid_pdf_native_test.exe** with the staged reader path
+and an evidence directory under the native Qt Windows platform. The test writes isolated PDFs, a
+library and newline-delimited event evidence for the actual cross-process windows.
 
 ## Verification boundary
 

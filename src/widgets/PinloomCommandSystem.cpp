@@ -20,7 +20,6 @@ const QList<CommandDomainDefinition> &commandDomains()
         {PinloomCommandNamespace::Anchor, QStringLiteral("anchor"), {QStringLiteral("k")}},
         {PinloomCommandNamespace::Inbox, QStringLiteral("inbox"), {QStringLiteral("i")}},
         {PinloomCommandNamespace::Library, QStringLiteral("library"), {QStringLiteral("l")}},
-        {PinloomCommandNamespace::Root, QStringLiteral("root"), {QStringLiteral("r")}}
     };
     return domains;
 }
@@ -200,7 +199,7 @@ const QList<PinloomCommandDefinition> &PinloomCommandRegistry::definitions()
          QStringLiteral("new"),
          QStringLiteral("New Anchor / Capture Anchor"),
          QStringLiteral("Capture"),
-         QStringLiteral("anchor;new - capture the remembered app position"),
+         QStringLiteral("anchor;new - capture an app position or choose a file to anchor"),
          {},
          true},
         {PinloomCommandId::AnchorLibrary,
@@ -218,7 +217,7 @@ const QList<PinloomCommandDefinition> &PinloomCommandRegistry::definitions()
          QStringLiteral("new"),
          QStringLiteral("Add Inbox Item"),
          QStringLiteral("Open"),
-         QStringLiteral("inbox;new - tag or archive a dropped item or Explorer selection"),
+         QStringLiteral("inbox;new - choose, drop, or select a file to add tags, aliases, or an anchor"),
          {},
          false},
         {PinloomCommandId::InboxSearch,
@@ -248,15 +247,6 @@ const QList<PinloomCommandDefinition> &PinloomCommandRegistry::definitions()
          QStringLiteral("library;restore <query> - search deleted entries"),
          {QStringLiteral("restore"), QStringLiteral("trash")},
          false},
-        {PinloomCommandId::RootLibrary,
-         PinloomCommandNamespace::Root,
-         QStringLiteral("root;library"),
-         QStringLiteral("library"),
-         QStringLiteral("Root Library"),
-         QStringLiteral("Open"),
-         QStringLiteral("root;library - browse registered roots and tag their contents"),
-         {},
-         true},
         {PinloomCommandId::Settings,
          PinloomCommandNamespace::Application,
          QStringLiteral("settings"),

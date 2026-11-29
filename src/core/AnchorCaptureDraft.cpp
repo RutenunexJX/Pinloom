@@ -1,7 +1,7 @@
 #include "pinloom/core/AnchorCaptureDraft.h"
+#include "pinloom/core/InboxFileCapture.h"
 
 #include <QDateTime>
-#include <QDir>
 #include <QCryptographicHash>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -51,17 +51,6 @@ ResourceKind resourceKindForDraft(const AnchorCaptureDraft &draft)
         return ResourceKind::Pdf;
     }
     return ResourceKind::File;
-}
-
-QString fileIdentity(const QString &path)
-{
-    const QFileInfo file(path);
-    const auto canonical = file.canonicalFilePath();
-    auto result = QDir::cleanPath(canonical.isEmpty() ? file.absoluteFilePath() : canonical);
-#ifdef Q_OS_WIN
-    result = result.toCaseFolded();
-#endif
-    return result;
 }
 
 } // namespace
@@ -251,18 +240,9 @@ AnchorCaptureCommitResult AnchorCaptureCommitService::commit(
     resource.title = fileName.isEmpty()
         ? QStringLiteral("Anchor target: %1").arg(draft.suggestedName)
         : fileName;
-    if (!stableId.isEmpty()) {
-        auto candidates = repository_.resourceLocations();
-        std::sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) { return a.resourceId < b.resourceId; });
-        const auto targetIdentity = fileIdentity(draft.targetFile);
-        for (const auto &candidate : candidates) {
-            if (!candidate.deleted && fileIdentity(candidate.location) == targetIdentity) {
-                if (const auto complete = repository_.findResource(candidate.resourceId)) {
-                    resource = *complete;
-                    break;
-                }
-            }
-        }
+    if (!draft.targetFile.trimmed().isEmpty()) {
+        const auto existing = findFileResource(repository_, draft.targetFile);
+        if (existing && !existing->deleted) resource = *existing;
     }
     resource.updatedAt = now;
 

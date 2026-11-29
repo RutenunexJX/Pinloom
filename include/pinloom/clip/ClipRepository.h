@@ -11,6 +11,7 @@
 #include <QtGlobal>
 #include <optional>
 
+class QSettings;
 class QSqlQuery;
 
 namespace Pinloom {
@@ -28,11 +29,6 @@ enum class ClipState {
 enum class ClipActionType {
     InsertText,
     OpenWebUrl
-};
-
-enum class ClipStorageBackend {
-    Local,
-    Obsidian
 };
 
 enum class ClipCaptureStatus {
@@ -60,7 +56,6 @@ struct Clip {
     QStringList aliases;
     QStringList tags;
     ClipActionType actionType = ClipActionType::InsertText;
-    ClipStorageBackend storageBackend = ClipStorageBackend::Local;
     bool pinned = false;
     QDateTime createdAt;
     QDateTime updatedAt;
@@ -88,6 +83,10 @@ struct ClipCaptureResult {
 
     bool captured() const;
 };
+
+// Prepare an explicit text selection or a candidate for automatic history.
+ClipCaptureResult prepareTextClip(const QString &text, const ClipCapturePolicy &policy,
+                                  const QString &sourceApp, const QDateTime &now = {});
 
 struct ClipCandidateQuery {
     QString text;
@@ -161,6 +160,7 @@ public:
 
     bool open(const QString &path, const QString &identityRegistryPath = {});
     bool initialize();
+    bool migrateLegacySavedClips(const QSettings &settings);
     bool isOpen() const;
     QString lastError() const;
     std::optional<GlobalIdentityConflict> lastIdentityConflict() const;
@@ -197,6 +197,10 @@ public:
 
 private:
     bool execute(const QString &sql);
+    bool writePersistentClip(const Clip &clip);
+    bool recordLocalClipEdit(const Clip &clip);
+    bool protectLocalClipId(const QString &id);
+    bool deletePersistentClipRows(const QString &id);
     bool recordMigration(int version, const QString &name);
     int schemaVersion() const;
     bool migrateToVersion2();
