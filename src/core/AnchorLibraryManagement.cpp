@@ -9,6 +9,7 @@
 #include "pinloom/core/VisioCommand.h"
 #include "pinloom/core/WordCommand.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -1205,22 +1206,13 @@ QList<AnchorLibraryTagSummary> AnchorLibraryManagementService::tagSummary() cons
     return result;
 }
 
-QList<AnchorLibraryHistoryItem> AnchorLibraryManagementService::history() const
-{
-    QList<AnchorLibraryHistoryItem> items;
-    for (auto it = history_.crbegin(); it != history_.crend(); ++it) {
-        items.append(it->item);
-    }
-    return items;
-}
-
 bool AnchorLibraryManagementService::canUndo() const
 {
     if (repository_.contentRevision() != observedContentRevision_) {
         return false;
     }
     return std::any_of(history_.crbegin(), history_.crend(), [](const HistoryRecord &record) {
-        return !record.item.undone;
+        return !record.undone;
     });
 }
 
@@ -1231,7 +1223,7 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::undoLast()
         return failedResult(QStringLiteral("Undo history was cleared because the library changed externally"));
     }
     for (auto it = history_.rbegin(); it != history_.rend(); ++it) {
-        if (it->item.undone) {
+        if (it->undone) {
             continue;
         }
         if (!repository_.applyBatch(it->undoMutation)) {
@@ -1240,11 +1232,11 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::undoLast()
                                     : repository_.lastError());
         }
         observedContentRevision_ = repository_.contentRevision();
-        it->item.undone = true;
+        it->undone = true;
         return {true,
-                it->item.affectedCount,
+                it->affectedCount,
                 0,
-                QStringLiteral("Undid: %1").arg(it->item.action)};
+                QStringLiteral("Undid: %1").arg(it->action)};
     }
     return failedResult(QStringLiteral("No Anchor Library operation is available to undo"));
 }
@@ -1306,10 +1298,8 @@ void AnchorLibraryManagementService::appendHistory(const QString &action,
                                                     const LibraryBatchMutation &undoMutation)
 {
     HistoryRecord record;
-    record.item.id = nextHistoryId_++;
-    record.item.action = action;
-    record.item.affectedCount = affectedCount;
-    record.item.timestamp = QDateTime::currentDateTimeUtc();
+    record.action = action;
+    record.affectedCount = affectedCount;
     record.undoMutation = undoMutation;
     history_.append(record);
     constexpr int MaxHistoryItems = 100;

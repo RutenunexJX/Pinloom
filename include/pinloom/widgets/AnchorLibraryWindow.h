@@ -49,7 +49,6 @@ struct AnchorLibraryWindowOptions {
     QSettings *settings = nullptr;
     QString automaticBackupDirectory;
     std::function<QList<AnchorLibraryFile>()> filesProvider;
-    std::function<QString(QWidget *)> addFilesHandler;
     std::function<bool(const AnchorLibraryFile &file,
                        const AnchorLibraryAnchor &anchor,
                        QString *status)> anchorJumpHandler;
@@ -114,11 +113,7 @@ public:
     bool inspectIntegrity();
     bool renameTag(const QString &oldTag, const QString &newTag);
     bool deleteTag(const QString &tag);
-    bool showOperationHistory();
     bool undoLastOperation();
-    bool saveCurrentView(const QString &name);
-    bool loadSavedView(const QString &name);
-    bool deleteSavedView(const QString &name);
 
 signals:
     void anchorActivated(const QString &resourceId, const QString &anchorId);
@@ -175,19 +170,16 @@ private:
     QStringList resourceIdsForFile(const AnchorLibraryFile &file) const;
     QStringList selectedResourceIds() const;
     QList<AnchorReference> selectedAnchorReferences() const;
-    bool showingTrash() const;
     bool fileMatchesFilter(const FileViewData &view) const;
     bool fileHasInvalidLocator(const FileViewData &view) const;
     bool confirmOperation(const QString &title, const QString &message);
     bool createSafetyBackup(const QString &operation);
     void promptAnchorTagUpdate(bool remove);
     void promptFileTagUpdate(bool remove);
-    void promptSavedViewCreation();
     void promptTagManager();
     void setOperationResult(const AnchorLibraryOperationResult &result,
                             bool refreshOnSuccess = true);
     void refreshFilterChoices();
-    void refreshSavedViews();
     void updateActionButtons();
     void updateStatus();
     void updateViewSummary();
@@ -240,8 +232,6 @@ private:
     QList<AnchorLibraryFile> files_;
     QHash<QString, QStringList> fileResourceIds_;
     QLineEdit *filterEdit_ = nullptr;
-    QComboBox *savedViewCombo_ = nullptr;
-    QComboBox *scopeCombo_ = nullptr;
     QComboBox *tagFilterCombo_ = nullptr;
     QComboBox *anchorTagFilterCombo_ = nullptr;
     QComboBox *kindFilterCombo_ = nullptr;
@@ -258,7 +248,6 @@ private:
     QToolButton *relinkButton_ = nullptr;
     QToolButton *mergeButton_ = nullptr;
     QToolButton *integrityButton_ = nullptr;
-    QToolButton *manageButton_ = nullptr;
     QToolButton *undoButton_ = nullptr;
     QToolButton *saveButton_ = nullptr;
     QToolButton *openButton_ = nullptr;

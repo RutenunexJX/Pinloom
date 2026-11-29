@@ -2432,11 +2432,6 @@ bool PinloomCommandPanel::saveInboxFromCommand(bool requireAnchor)
         }
     }
 
-    return saveFiles(filePaths, this, requireAnchor);
-}
-
-bool PinloomCommandPanel::saveFiles(QStringList filePaths, QWidget *parent, bool requireAnchor)
-{
     if (!options_.inboxSaveHandler) {
         updateStatus(tr("Inbox saving is not configured"));
         return false;
@@ -2457,8 +2452,8 @@ bool PinloomCommandPanel::saveFiles(QStringList filePaths, QWidget *parent, bool
             return false;
         }
         std::optional<InboxFileSaveRequest> promptedRequest = options_.inboxSaveRequestProvider
-            ? options_.inboxSaveRequestProvider(parent, filePath)
-            : promptInboxSaveRequest(parent, filePath, requireAnchor);
+            ? options_.inboxSaveRequestProvider(this, filePath)
+            : promptInboxSaveRequest(this, filePath, requireAnchor);
         if (!promptedRequest.has_value()) {
             updateStatus(tr("Inbox save canceled"));
             return false;

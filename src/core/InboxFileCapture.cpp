@@ -155,7 +155,8 @@ bool isInboxResourceId(const QString &resourceId)
 
 std::optional<Resource> findFileResource(const ILibraryRepository &repository, const QString &filePath)
 {
-    const auto known = repository.findResource(inboxResourceIdForPath(filePath));
+    auto known = repository.findResource(inboxResourceIdForPath(filePath));
+    if (known && !samePath(localPathFromAnchorTarget(known->location), filePath)) known.reset();
     if (known && !known->deleted) return known;
     const QString key = pathKeyForId(filePath);
     if (key.isEmpty()) return std::nullopt;
@@ -236,17 +237,25 @@ QString inboxFileSaveRequestError(const InboxFileSaveRequest &request)
     return {};
 }
 
-Resource preparedInboxResource(const std::optional<Resource> &existing,
+Resource preparedInboxResource(const ILibraryRepository &repository, const std::optional<Resource> &existing,
                                const InboxFileSaveRequest &request, const QString &storedPath)
 {
     Resource resource = existing.value_or(Resource{});
     if (!existing) {
-        resource.id = inboxResourceIdForPath(storedPath);
+        const auto baseId = inboxResourceIdForPath(storedPath);
+        resource.id = baseId;
+        // Relinking keeps the old identity. A new item at the vacated path needs its own ID.
+        for (int suffix = 2; repository.findResource(resource.id); ++suffix)
+            resource.id = baseId + QLatin1Char(':') + QString::number(suffix);
         resource.kind = resourceKindForPath(QFileInfo(storedPath));
         resource.location = storedPath;
     }
     if (!request.name.trimmed().isEmpty()) resource.title = request.name;
     else if (resource.title.trimmed().isEmpty()) resource.title = defaultInboxFileName(storedPath);
+    if (request.replaceMetadata) {
+        resource.aliases.clear();
+        resource.tags.clear();
+    }
     appendRequestedIdentityValues(resource.aliases, request.aliases);
     for (const QString &tag : cleanedValues(request.tags, true)) appendUniqueValue(resource.tags, tag);
     resource.explicitlyRetained = true;
@@ -320,11 +329,11 @@ InboxFileSaveResult saveInboxFile(ILibraryRepository &repository, const InboxFil
         }
     }
 
-    const Resource resource = preparedInboxResource(existing, request, storedPath);
+    const Resource resource = preparedInboxResource(repository, existing, request, storedPath);
 
     LibraryBatchMutation mutation;
     mutation.upserts = {resource};
-    if (request.pinned) mutation.resourcePinUpdates = {{resource.id, true}};
+    if (request.pinned || request.replaceMetadata) mutation.resourcePinUpdates = {{resource.id, request.pinned}};
     if (!repository.applyBatch(mutation)) {
         if (copiedFile) {
             QFile::remove(storedPath);

@@ -203,6 +203,9 @@ foreach ($name in @('cli_process.ps1', 'cli_workflow.ps1', 'cli_session_routing.
 }
 
 Copy-Item -LiteralPath $ReaderDirectory -Destination (Join-Path $packageDirectory 'reader') -Recurse
+& (Join-Path $repositoryRoot 'integrations/explorer/Make-ExplorerMenu.ps1') -CommandDll (Join-Path $BuildDirectory 'PinloomExplorer.dll') -OutputDirectory $packageDirectory
+Copy-Item -LiteralPath (Join-Path $scriptDirectory 'Register-ExplorerMenu.ps1') -Destination $packageDirectory
+Copy-Item -LiteralPath (Join-Path $scriptDirectory 'Register Explorer Menu.cmd') -Destination $packageDirectory
 Copy-Item -LiteralPath $previewExecutable -Destination (Join-Path $packageDirectory 'reader/PinloomPdfPreview.exe')
 foreach ($name in @('PinloomPdfPreview.cpp', 'Compile-Preview.ps1')) {
     Copy-Item -LiteralPath (Join-Path $repositoryRoot "integrations/sumatra/$name") -Destination (Join-Path $packageDirectory "reader/source/$name")
@@ -254,6 +257,7 @@ $packageReadme = @(
     "Run pinloom_app.exe. Keep every DLL and plugin directory beside it.",
     "To read a PDF, open it with pinloom_app.exe. The paired reader opens directly.",
     "Run Register File Associations.cmd to add Pinloom to Windows Open with.",
+    "On Windows 11, run Register Explorer Menu.cmd to enable Pinloom marks on the first Explorer context menu.",
     "Choose Pinloom as your default PDF app in Windows. See docs/FILE-OPEN.md.",
     "For PDF capture, open reader/SumatraPDF.exe and use its Capture toolbar button.",
     "The reader finds ../pinloom_cli.exe automatically. Keep the paired package together.",
@@ -273,6 +277,9 @@ $requiredFiles = @(
     "pinloom_cli.exe",
     "Register File Associations.cmd",
     "Unregister File Associations.cmd",
+    "Pinloom.ExplorerMarks.msix",
+    "Register-ExplorerMenu.ps1",
+    "Register Explorer Menu.cmd",
     "docs\FILE-OPEN.md",
     "docs\cli_process.ps1",
     "docs\cli_workflow.ps1",

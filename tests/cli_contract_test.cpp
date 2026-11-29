@@ -305,6 +305,49 @@ private slots:
         const auto missing = call(lib, "anchor.validate", {{"resourceId", saved["id"]}, {"id", anchor["id"]}});
         QVERIFY(!missing["valid"].toBool());
     }
+    void explorerMarksReplaceMetadataAndPreserveResourceIdentity()
+    {
+        QTemporaryDir temp;
+        const auto library = temp.filePath("library");
+        call(library, "library.init");
+        QFile file(temp.filePath(QString::fromUtf8("标记 & notes")));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        const QJsonObject path{{"path", file.fileName()}};
+        QCOMPARE(call(library, "inbox.lookup", path)["exists"].toBool(), false);
+        QJsonObject mark{{"path", file.fileName()}, {"name", "Example"}, {"aliases", QJsonArray{"old alias"}},
+                         {"tags", QJsonArray{"old"}}, {"pinned", true}, {"ifVersion", "absent"}};
+        const auto created = call(library, "inbox.mark", mark);
+        QCOMPARE(call(library, "inbox.lookup", path)["resource"].toObject()["version"], created["version"]);
+        mark["ifVersion"] = created["version"];
+        mark["aliases"] = QJsonArray{"new alias"};
+        mark["tags"] = QJsonArray{};
+        mark["pinned"] = false;
+        mark["anchorName"] = "file bookmark";
+        auto dry = mark;
+        dry["dryRun"] = true;
+        call(library, "inbox.mark", dry);
+        QCOMPARE(call(library, "inbox.lookup", path)["resource"].toObject()["version"], created["version"]);
+        const auto updated = call(library, "inbox.mark", mark);
+        QCOMPARE(updated["id"], created["id"]);
+        QCOMPARE(updated["tags"].toArray().size(), 0);
+        QCOMPARE(updated["aliases"].toArray(), QJsonArray{"new alias"});
+        QVERIFY(!updated["pinned"].toBool());
+        QCOMPARE(updated["anchors"].toArray().size(), 1);
+        call(library, "inbox.mark", mark, 4);
+        QCOMPARE(call(library, "inbox.lookup", path)["resource"].toObject()["version"], updated["version"]);
+        const auto folder = temp.filePath("folder");
+        QVERIFY(QDir().mkdir(folder));
+        mark["path"] = folder;
+        mark["name"] = "Example folder";
+        mark["ifVersion"] = "absent";
+        call(library, "inbox.mark", mark, 2);
+        QVERIFY(!call(library, "inbox.lookup", {{"path", folder}})["exists"].toBool());
+        mark.remove("anchorName");
+        mark["aliases"] = QJsonArray{};
+        const auto directory = call(library, "inbox.mark", mark);
+        QCOMPARE(directory["kind"].toString(), "folder");
+    }
     void inboxMoveCopyAndRelativePaths()
     {
         QTemporaryDir temp;

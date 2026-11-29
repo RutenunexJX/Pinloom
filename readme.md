@@ -1,6 +1,9 @@
 # Pinloom
 
-Pinloom 0.4.23 uses SQLite schema 17.
+Pinloom 0.4.24 uses SQLite schema 17. In Windows 11, right-click a file or
+folder and choose **Pinloom 标记…** to edit its tags and aliases after registering
+the Explorer menu. Anchor Library now opens with search, Trash and refresh in
+one row, with filters directly below.
 
 Add any local file to Anchor Library to save tags, aliases and named whole-file
 anchors. Upgrading retires registered roots and preserves existing file and
@@ -308,11 +311,11 @@ permanent removals, and usage history. The original notes stay in place.
 
 Type `anchor` or an ordered abbreviation such as `an` to see anchor commands. Use
 `anchor;library` to open the Anchor Library, which lists every file
-with an anchor or user-authored file metadata, including archived records in Trash. Search can be
-combined with scope, tag, resource type, target application, directory, time,
-and usage filters. Saved views preserve those filters. File and anchor tables
-support multi-selection, usage columns, and ordered multi-column sorting; hold
-Shift while selecting additional sort columns.
+with an anchor or user-authored file metadata. Use the Trash button to view
+archived records. In either view, you can combine search with tag, resource
+type, target application, directory, time, and usage filters. File and anchor
+tables support multi-selection, usage columns, and ordered multi-column sorting.
+Hold Shift while selecting additional sort columns.
 
 The ELA build uses an Ela page with separate Files, Anchors and Preview cards,
 an Ela action bar/status bar, and a collapsible Filters drawer. The drawer shows
@@ -417,8 +420,10 @@ For other applications, the command lets you choose a file and name a whole-file
 Any required document mutation is shown in the shared confirmation dialog and
 is performed only after explicit authorization.
 
-In Anchor Library, choose **Add files…**, select files, and enter aliases, tags
-or a **File anchor name** for each one. You can also drop files onto the Command
+In Windows 11, run **Register Explorer Menu.cmd** from the package to add
+**Pinloom 标记…** to the first right-click menu for files and folders. Use it to
+edit the selected item's name, aliases, tags, and pin state. For a file, enter a
+**File anchor name** to create a whole-file anchor. You can also drop files onto the Command
 Window or run `inbox;new` with an Explorer selection. With no selection, the
 command opens a file picker. Use the default storage option to keep files in
 place. Saving the same path again adds metadata to its existing record.

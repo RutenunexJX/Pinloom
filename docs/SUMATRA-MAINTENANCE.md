@@ -1,6 +1,6 @@
 # Paired SumatraPDF maintenance
 
-Pinloom 0.4.23 ships the SumatraPDF 3.6.1 `pinloom.2` reader with the
+Pinloom 0.4.24 ships the SumatraPDF 3.6.1 `pinloom.2` reader with the
 `deskgrid.pinloom/v1` integration. `integrations/sumatra/source.json` records
 the upstream and customized base revisions, base patch, final executable hash
 and complete source archive hash. The original PDF preview runtime uses the

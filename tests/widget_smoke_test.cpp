@@ -156,8 +156,8 @@ private slots:
     void commandPanelAnchorLibraryUsesOrderedSubsequenceCommands();
     void commandPanelInboxRootCommandShowsCandidates();
     void commandPanelInboxNewCommandSavesPendingFile();
-    void addFilesActionSavesAndOpensWholeFileAnchors_data();
-    void addFilesActionSavesAndOpensWholeFileAnchors();
+    void inboxCommandSavesAndOpensWholeFileAnchors_data();
+    void inboxCommandSavesAndOpensWholeFileAnchors();
     void commandPanelInboxNewReportsMissingPendingAndExplorerSelection();
     void commandPanelDroppedTextCallsClipSaveHandler();
     void commandPanelInboxSearchStaysInUnifiedWindow();
@@ -1602,12 +1602,17 @@ void WidgetSmokeTest::anchorLibraryWindowListsFiltersAndJumpsMarkedFiles()
     const QString snapshotDirectory = qEnvironmentVariable("PINLOOM_UI_SNAPSHOT_DIR").trimmed();
     auto *fileTable = window.findChild<Pinloom::Ui::Table *>(QStringLiteral("anchorLibraryFileTable"));
     auto *anchorTable = window.findChild<Pinloom::Ui::Table *>(QStringLiteral("anchorLibraryAnchorTable"));
-    auto *scope = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryScopeCombo"));
+    auto *trashButton = window.findChild<QToolButton *>(QStringLiteral("anchorLibraryTrashButton"));
     auto *restoreButton = window.findChild<QToolButton *>(QStringLiteral("anchorLibraryRestoreButton"));
     auto *mergeButton = window.findChild<QToolButton *>(QStringLiteral("anchorLibraryMergeButton"));
     QVERIFY(fileTable);
     QVERIFY(anchorTable);
-    QVERIFY(scope);
+    QVERIFY(trashButton);
+    QVERIFY(!window.findChild<QWidget *>(QStringLiteral("anchorLibraryHeading")));
+    QVERIFY(!window.findChild<QWidget *>(QStringLiteral("anchorLibrarySavedViewCombo")));
+    QVERIFY(!window.findChild<QWidget *>(QStringLiteral("anchorLibraryScopeCombo")));
+    QVERIFY(!window.findChild<QWidget *>(QStringLiteral("anchorLibraryManageButton")));
+    QVERIFY(!window.findChild<QAction *>(QStringLiteral("anchorLibraryAddFilesAction")));
     QVERIFY(restoreButton);
     QVERIFY(mergeButton);
     QVERIFY(!window.findChild<QWidget *>(QStringLiteral("anchorLibraryHiddenInspectorState")));
@@ -1620,13 +1625,10 @@ void WidgetSmokeTest::anchorLibraryWindowListsFiltersAndJumpsMarkedFiles()
     window.setFilterText(QString());
     QCOMPARE(window.visibleFileCount(), 2);
 
-    scope->setCurrentIndex(1);
-    QCOMPARE(window.visibleFileCount(), 1);
-    QVERIFY(fileTable->item(0, 0)->text().contains(QStringLiteral("Missing")));
-    scope->setCurrentIndex(2);
+    window.setFilterText(QStringLiteral("Missing Specification"));
     QCOMPARE(window.visibleFileCount(), 1);
     QCOMPARE(fileTable->item(0, 7)->text(), QStringLiteral("Missing"));
-    scope->setCurrentIndex(0);
+    window.setFilterText({});
 
     int clockRow = -1;
     for (int row = 0; row < fileTable->rowCount(); ++row) {
@@ -1693,7 +1695,8 @@ void WidgetSmokeTest::anchorLibraryWindowListsFiltersAndJumpsMarkedFiles()
     QCOMPARE(window.visibleAnchorCount(), 2);
     QCOMPARE(window.statusText(), QStringLiteral("Moved 1 anchor(s) to trash"));
 
-    scope->setCurrentIndex(3);
+    trashButton->click();
+    QVERIFY(window.isTrashVisible());
     QCOMPARE(window.visibleFileCount(), 2);
     int trashClockRow = -1;
     for (int row = 0; row < fileTable->rowCount(); ++row) {
@@ -1718,7 +1721,8 @@ void WidgetSmokeTest::anchorLibraryWindowListsFiltersAndJumpsMarkedFiles()
     QVERIFY(!repository.findResource(duplicateClockResource.id)->anchors.first().deleted);
     QCOMPARE(window.statusText(), QStringLiteral("Restored 1 anchor(s)"));
 
-    scope->setCurrentIndex(0);
+    trashButton->click();
+    QVERIFY(!window.isTrashVisible());
     int missingRow = -1;
     for (int row = 0; row < fileTable->rowCount(); ++row) {
         if (fileTable->item(row, 0)->text() == QLatin1String("Missing Specification")) {
@@ -1887,20 +1891,16 @@ void WidgetSmokeTest::anchorLibraryWindowManagesLifecycleFiltersLocatorsAndManag
     AnchorLibraryWindow window(options);
     auto *fileTable = window.findChild<Pinloom::Ui::Table *>(QStringLiteral("anchorLibraryFileTable"));
     auto *anchorTable = window.findChild<Pinloom::Ui::Table *>(QStringLiteral("anchorLibraryAnchorTable"));
-    auto *scope = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryScopeCombo"));
     auto *tagFilter = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryTagFilterCombo"));
     auto *kindFilter = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryKindFilterCombo"));
     auto *appFilter = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryAppFilterCombo"));
     auto *usageFilter = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryUsageFilterCombo"));
-    auto *savedViews = window.findChild<QComboBox *>(QStringLiteral("anchorLibrarySavedViewCombo"));
     QVERIFY(fileTable);
     QVERIFY(anchorTable);
-    QVERIFY(scope);
     QVERIFY(tagFilter);
     QVERIFY(kindFilter);
     QVERIFY(appFilter);
     QVERIFY(usageFilter);
-    QVERIFY(savedViews);
     QCOMPARE(fileTable->selectionMode(), QAbstractItemView::ExtendedSelection);
     QCOMPARE(window.visibleFileCount(), 2);
 
@@ -1928,22 +1928,14 @@ void WidgetSmokeTest::anchorLibraryWindowManagesLifecycleFiltersLocatorsAndManag
     QVERIFY(window.undoLastOperation());
     QVERIFY(!repository.resourceUsage(board.id)->pinned);
     QVERIFY(repository.findResource(board.id)->tags.contains(QStringLiteral("batch-ui")));
-    QVERIFY(window.showOperationHistory());
-    QVERIFY(window.statusText().contains(QStringLiteral("session operation")));
 
     window.setFilterText(QStringLiteral("Board"));
-    QVERIFY(window.saveCurrentView(QStringLiteral("Board view")));
-    window.setFilterText(QString());
-    QVERIFY(window.loadSavedView(QStringLiteral("Board view")));
-    QCOMPARE(window.filterText(), QStringLiteral("Board"));
     QCOMPARE(window.visibleFileCount(), 1);
-    QVERIFY(window.deleteSavedView(QStringLiteral("Board view")));
-    window.setFilterText(QString());
-
-    scope->setCurrentIndex(scope->findData(2));
+    QCOMPARE(fileTable->item(0, 0)->text(), QStringLiteral("Board Design"));
+    window.setFilterText(QStringLiteral("Missing Document"));
     QCOMPARE(window.visibleFileCount(), 1);
-    QCOMPARE(fileTable->item(0, 0)->text(), QStringLiteral("Missing Document"));
-    scope->setCurrentIndex(scope->findData(0));
+    QCOMPARE(fileTable->item(0, 7)->text(), QStringLiteral("Missing"));
+    window.setFilterText({});
     boardRow = -1;
     for (int row = 0; row < fileTable->rowCount(); ++row) {
         if (fileTable->item(row, 0)->text() == QLatin1String("Board Design")) boardRow = row;
@@ -1977,7 +1969,7 @@ void WidgetSmokeTest::anchorLibraryWindowManagesLifecycleFiltersLocatorsAndManag
     QVERIFY(window.selectFileAt(missingRow));
     QVERIFY(window.archiveSelectedFiles());
     QVERIFY(repository.findResource(missing.id)->deleted);
-    scope->setCurrentIndex(scope->findData(3));
+    window.showTrash();
     int archivedMissingRow = -1;
     for (int row = 0; row < fileTable->rowCount(); ++row) {
         if (fileTable->item(row, 0)->text() == QLatin1String("Missing Document")) archivedMissingRow = row;
@@ -1986,7 +1978,7 @@ void WidgetSmokeTest::anchorLibraryWindowManagesLifecycleFiltersLocatorsAndManag
     QVERIFY(window.restoreSelectedFiles());
     QVERIFY(!repository.findResource(missing.id)->deleted);
 
-    scope->setCurrentIndex(scope->findData(0));
+    window.showActive();
     boardRow = -1;
     for (int row = 0; row < fileTable->rowCount(); ++row) {
         if (fileTable->item(row, 0)->text() == QLatin1String("Board Design")) boardRow = row;
@@ -1994,7 +1986,7 @@ void WidgetSmokeTest::anchorLibraryWindowManagesLifecycleFiltersLocatorsAndManag
     QVERIFY(window.selectFileAt(boardRow));
     QVERIFY(window.selectAnchorAt(0));
     QVERIFY(window.deleteSelectedAnchors());
-    scope->setCurrentIndex(scope->findData(3));
+    window.showTrash();
     boardRow = -1;
     for (int row = 0; row < fileTable->rowCount(); ++row) {
         if (fileTable->item(row, 0)->text() == QLatin1String("Board Design")) boardRow = row;
@@ -2005,7 +1997,7 @@ void WidgetSmokeTest::anchorLibraryWindowManagesLifecycleFiltersLocatorsAndManag
     QCOMPARE(repository.findResource(board.id)->anchors.size(), 1);
     QVERIFY(!management.canUndo());
 
-    scope->setCurrentIndex(scope->findData(0));
+    window.showActive();
     Resource external;
     external.id = QStringLiteral("external");
     external.kind = ResourceKind::Note;
@@ -2025,7 +2017,6 @@ void WidgetSmokeTest::anchorLibraryWindowManagesLifecycleFiltersLocatorsAndManag
     QVERIFY(window.statusText().contains(QStringLiteral("missing"), Qt::CaseInsensitive));
 
     QVERIFY(!window.findChild<QToolButton *>(QStringLiteral("anchorLibraryDataButton")));
-    QVERIFY(window.findChild<QToolButton *>(QStringLiteral("anchorLibraryManageButton")));
 }
 
 void WidgetSmokeTest::anchorLibraryWindowSupportsInlineEditingAndContextLifecycle()
@@ -2121,14 +2112,12 @@ void WidgetSmokeTest::anchorLibraryWindowSupportsInlineEditingAndContextLifecycl
     auto *anchorTagFilter = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryAnchorTagFilterCombo"));
     auto *appFilter = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryAppFilterCombo"));
     auto *trashButton = window.findChild<QToolButton *>(QStringLiteral("anchorLibraryTrashButton"));
-    auto *manageButton = window.findChild<QToolButton *>(QStringLiteral("anchorLibraryManageButton"));
     QVERIFY(fileTable);
     QVERIFY(anchorTable);
     QVERIFY(fileTagFilter);
     QVERIFY(anchorTagFilter);
     QVERIFY(appFilter);
     QVERIFY(trashButton);
-    QVERIFY(manageButton);
     auto *inspector = window.findChild<QWidget *>(QStringLiteral("anchorLibraryInspector"));
     auto *previewWidget = window.findChild<AnchorLocatorPreviewWidget *>(
         QStringLiteral("anchorLibraryLocatorPreview"));
@@ -2493,15 +2482,6 @@ void WidgetSmokeTest::anchorLibraryWindowSupportsInlineEditingAndContextLifecycl
     QVERIFY(cleared->tags.isEmpty());
     QCOMPARE(cleared->anchors.size(), 1);
 
-    const QStringList managementActions = [&]() {
-        QStringList texts;
-        for (QAction *action : manageButton->menu()->actions()) texts.append(action->text());
-        return texts;
-    }();
-    QVERIFY(std::none_of(managementActions.cbegin(), managementActions.cend(), [](const QString &text) {
-        return text.contains(QStringLiteral("JSON"), Qt::CaseInsensitive)
-            || text.contains(QStringLiteral("SQLite"), Qt::CaseInsensitive);
-    }));
     window.close();
 }
 
@@ -2682,9 +2662,7 @@ void WidgetSmokeTest::anchorLibraryRefreshReusesCellsAndClearsOldRowState()
     AnchorLibraryWindow window(options);
     auto *fileTable = window.findChild<Ui::Table *>(QStringLiteral("anchorLibraryFileTable"));
     auto *anchorTable = window.findChild<Ui::Table *>(QStringLiteral("anchorLibraryAnchorTable"));
-    auto *scope = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryScopeCombo"));
-    QVERIFY(fileTable && anchorTable && scope);
-    const int activeScope = scope->currentIndex();
+    QVERIFY(fileTable && anchorTable);
     QCOMPARE(fileTable->rowCount(), 1);
     QCOMPARE(anchorTable->rowCount(), 1);
     const QPersistentModelIndex fileCell(fileTable->model()->index(0, 1));
@@ -2731,7 +2709,7 @@ void WidgetSmokeTest::anchorLibraryRefreshReusesCellsAndClearsOldRowState()
     QVERIFY(fileTable->item(0, 0)->data(Qt::ForegroundRole).isValid());
     QCOMPARE(fileTable->item(0, 1)->background().style(), Qt::NoBrush);
     QCOMPARE(anchorTable->item(0, 1)->background().style(), Qt::NoBrush);
-    scope->setCurrentIndex(activeScope);
+    window.showActive();
     QVERIFY(fileTable->item(0, 1)->flags().testFlag(Qt::ItemIsEditable));
     QVERIFY(anchorTable->item(0, 1)->flags().testFlag(Qt::ItemIsEditable));
     QVERIFY(!fileTable->item(0, 0)->data(Qt::ForegroundRole).isValid());
@@ -2761,10 +2739,23 @@ void WidgetSmokeTest::anchorLibraryRefreshPreservesSelectionFocusAndScroll()
     auto *fileTable = window.findChild<Ui::Table *>(QStringLiteral("anchorLibraryFileTable"));
     auto *anchorTable = window.findChild<Ui::Table *>(QStringLiteral("anchorLibraryAnchorTable"));
     auto *search = window.findChild<QLineEdit *>(QStringLiteral("anchorLibraryFilterEdit"));
-    QVERIFY(fileTable && anchorTable && search);
+    auto *trash = window.findChild<QToolButton *>(QStringLiteral("anchorLibraryTrashButton"));
+    auto *refresh = window.findChild<QToolButton *>(QStringLiteral("anchorLibraryRefreshButton"));
+    auto *filters = window.findChild<QPushButton *>(QStringLiteral("anchorLibraryFilterToggle"));
+    QVERIFY(fileTable && anchorTable && search && trash && refresh && filters);
     window.resize(1100, 700);
     window.show();
+    window.activateWindow();
     QApplication::processEvents();
+    fileTable->setFocus();
+    QTest::keyClick(fileTable, Qt::Key_F, Qt::ControlModifier);
+    QTRY_COMPARE(window.focusWidget(), search);
+    QTest::keyClick(search, Qt::Key_Tab);
+    QCOMPARE(window.focusWidget(), trash);
+    QTest::keyClick(trash, Qt::Key_Tab);
+    QCOMPARE(window.focusWidget(), refresh);
+    QTest::keyClick(refresh, Qt::Key_Tab);
+    QCOMPARE(window.focusWidget(), filters);
     QVERIFY(window.selectFileAt(11));
     fileTable->selectionModel()->select(fileTable->model()->index(12, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
     fileTable->setCurrentCell(11, 1, QItemSelectionModel::NoUpdate);
@@ -2977,41 +2968,39 @@ void WidgetSmokeTest::anchorLibraryRefreshesScopedAndFilesystemValues()
     options.filesProvider = [&] { return QList<AnchorLibraryFile>{file}; };
     AnchorLibraryWindow window(options);
     auto *table = window.findChild<Ui::Table *>(QStringLiteral("anchorLibraryFileTable"));
-    auto *scope = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryScopeCombo"));
+    auto *time = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryTimeFilterCombo"));
     auto *usage = window.findChild<QComboBox *>(QStringLiteral("anchorLibraryUsageFilterCombo"));
-    QVERIFY(table && scope && usage);
+    QVERIFY(table && time && usage);
     QCOMPARE(table->rowCount(), 1);
     QCOMPARE(table->item(0, 4)->data(Qt::DisplayRole).toInt(), 1);
     QCOMPARE(table->item(0, 6)->data(Qt::UserRole + 4).toDateTime(), active.updatedAt);
     QCOMPARE(table->item(0, 8)->data(Qt::DisplayRole).toInt(), 4);
-    scope->setCurrentIndex(scope->findData(6)); // Recently modified uses active anchors.
+    time->setCurrentIndex(time->findData(30));
     QCOMPARE(table->rowCount(), 0);
-    scope->setCurrentIndex(scope->findData(7)); // Recently deleted uses Trash anchors.
+    window.showTrash();
     QCOMPARE(table->rowCount(), 1);
     QCOMPARE(table->item(0, 6)->data(Qt::UserRole + 4).toDateTime(), deleted.updatedAt);
     window.setFilterText(QStringLiteral("Trash only"));
     QCOMPARE(table->rowCount(), 1);
-    scope->setCurrentIndex(scope->findData(0));
+    window.showActive();
     QCOMPARE(table->rowCount(), 0);
     window.setFilterText({});
     file.anchors[0].anchor.updatedAt = now;
     file.anchors[0].anchor.name = QStringLiteral("Revised active");
     window.refreshLibrary();
-    scope->setCurrentIndex(scope->findData(6));
     QCOMPARE(table->rowCount(), 1);
     QCOMPARE(table->item(0, 6)->data(Qt::UserRole + 4).toDateTime(), now);
     window.setFilterText(QStringLiteral("Revised active"));
     QCOMPARE(table->rowCount(), 1);
     window.setFilterText({});
 
-    scope->setCurrentIndex(scope->findData(2)); // Missing files are rechecked every refresh.
-    QCOMPARE(table->rowCount(), 1);
+    time->setCurrentIndex(time->findData(0));
+    QCOMPARE(table->item(0, 7)->text(), QStringLiteral("Missing"));
     QFile target(file.resource.location);
     QVERIFY(target.open(QIODevice::WriteOnly));
     target.close();
     window.refreshLibrary();
-    QCOMPARE(table->rowCount(), 0);
-    scope->setCurrentIndex(scope->findData(0));
+    QCOMPARE(table->rowCount(), 1);
     QCOMPARE(table->item(0, 7)->text(), QStringLiteral("Ready"));
     QVERIFY(target.remove());
     window.refreshLibrary();
@@ -4819,7 +4808,7 @@ void WidgetSmokeTest::commandPanelInboxRootCommandShowsCandidates()
     QCOMPARE(panel.commandText(), QStringLiteral("inbox;search"));
 }
 
-void WidgetSmokeTest::addFilesActionSavesAndOpensWholeFileAnchors_data()
+void WidgetSmokeTest::inboxCommandSavesAndOpensWholeFileAnchors_data()
 {
     QTest::addColumn<QString>("filename");
     QTest::newRow("unrecognized extension") << QStringLiteral("board.unknown-format");
@@ -4827,7 +4816,7 @@ void WidgetSmokeTest::addFilesActionSavesAndOpensWholeFileAnchors_data()
     QTest::newRow("whole PDF") << QStringLiteral("schematic.pdf");
 }
 
-void WidgetSmokeTest::addFilesActionSavesAndOpensWholeFileAnchors()
+void WidgetSmokeTest::inboxCommandSavesAndOpensWholeFileAnchors()
 {
     QFETCH(QString, filename);
     QTemporaryDir dir;
@@ -4850,16 +4839,10 @@ void WidgetSmokeTest::addFilesActionSavesAndOpensWholeFileAnchors()
     options.unifiedEntrySearchHandler = [&](const QString &query) { return entrySearch.search(query); };
     options.inboxSaveHandler = [&](const InboxFileSaveRequest &request) { return saveInboxFile(repository, request); };
     PinloomCommandPanel command(options);
-    AnchorLibraryWindowOptions libraryOptions;
-    libraryOptions.addFilesHandler = [&](QWidget *parent) {
-        command.saveFiles({file.fileName()}, parent);
-        return command.statusText();
-    };
-    AnchorLibraryWindow library(libraryOptions);
-    library.show();
-    auto *addFiles = library.findChild<QAction *>("anchorLibraryAddFilesAction");
-    QVERIFY(addFiles && addFiles->isEnabled());
-    QTimer::singleShot(0, &library, [&] {
+    command.show();
+    command.setPendingInboxFiles({file.fileName()});
+    command.setCommandText(QStringLiteral("inbox;new"));
+    QTimer::singleShot(0, &command, [&] {
         auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
         QVERIFY(dialog);
         const auto closeOnFailure = qScopeGuard([&] { if (dialog->isVisible()) dialog->reject(); });
@@ -4873,7 +4856,7 @@ void WidgetSmokeTest::addFilesActionSavesAndOpensWholeFileAnchors()
         anchor->setText("Open bench file");
         buttons->button(QDialogButtonBox::Ok)->click();
     });
-    addFiles->trigger();
+    QVERIFY(command.activateCurrentCommandItem());
     const auto saved = findFileResource(repository, file.fileName());
     QVERIFY(saved);
     QCOMPARE(saved->aliases, QStringList{"bench alias"});
@@ -4886,13 +4869,15 @@ void WidgetSmokeTest::addFilesActionSavesAndOpensWholeFileAnchors()
     command.setCommandText("inbox;search Open bench file");
     QVERIFY(command.currentOpenTarget().anchor);
     QCOMPARE(command.currentOpenTarget().anchor->id, saved->anchors.first().id);
-    QTimer::singleShot(0, &library, [&] {
+    QTimer::singleShot(0, &command, [&] {
         if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
             if (auto *edit = dialog->findChild<QLineEdit *>("commandFileAnchorNameEdit")) edit->setText("Discarded");
             dialog->reject();
         }
     });
-    addFiles->trigger();
+    command.setPendingInboxFiles({file.fileName()});
+    command.setCommandText(QStringLiteral("inbox;new"));
+    QVERIFY(!command.activateCurrentCommandItem());
     QCOMPARE(repository.findResource(saved->id)->anchors.size(), 1);
 
     CapturingUrlHandler handler;

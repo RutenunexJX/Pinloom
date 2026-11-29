@@ -43,6 +43,7 @@ Run `schema` for required fields, allowed values, types, and bounds. Unknown par
 | Saved Clips | `clip.create`, `clip.get`, `clip.update`, `clip.delete`, `clip.restore`, `clip.purge` | `id`, `name`, `text`, `aliases`, `tags`, `pinned`, `action` |
 | Bounded existing history | `history.list`, `history.promote`, `history.prune` | `limit`; promotion uses `id`, `name`; prune uses `keep`, `ttlSeconds` |
 | Selected local files and folders | `inbox.add` | `path`, `mode` (`link`, `copy`, `move`), `destination`, `name`, `aliases`, `tags`, optional `anchorName` |
+| Explorer marks | `inbox.lookup`, `inbox.mark` | Look up an exact `path`. To save edits, pass `path`, `name`, `aliases`, `tags`, `pinned`, `ifVersion` and an optional `anchorName`. |
 | Anchor/resource archive | `library.export`, `library.import` | `path`, export `overwrite`, import `mode` (`merge`, `replace`) |
 | Resolve and navigate | `entry.resolve`, `entry.open`, `operation.get`, `operation.cancel` | `resourceId`, optional `anchorId`; operation `id` |
 | GUI views | `view.open`, `view.inspect` | `view` (`anchors`, `anchors_trash`, `clips`, `history`, `trash`, `command`), optional query or IDs |

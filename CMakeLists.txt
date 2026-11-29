@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Pinloom
-    VERSION 0.4.23
+    VERSION 0.4.24
     DESCRIPTION "Personal and engineering material locator"
     LANGUAGES CXX
 )
@@ -327,6 +327,14 @@ add_dependencies(pinloom_app pinloom_pdf_probe pinloom_cli)
 if(WIN32)
     enable_language(RC)
     target_sources(pinloom_app PRIVATE assets/icons/pinloom.rc)
+    add_library(pinloom_explorer_command MODULE integrations/explorer/ExplorerCommand.cpp assets/icons/pinloom.rc)
+    set_target_properties(pinloom_explorer_command PROPERTIES PREFIX "" OUTPUT_NAME "PinloomExplorer"
+        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    target_link_libraries(pinloom_explorer_command PRIVATE advapi32 ole32 shell32 shlwapi uuid user32)
+    if(MINGW)
+        target_link_options(pinloom_explorer_command PRIVATE -static)
+    endif()
+    add_dependencies(pinloom_app pinloom_explorer_command)
 endif()
 
 target_link_libraries(pinloom_app

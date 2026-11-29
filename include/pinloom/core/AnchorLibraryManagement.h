@@ -2,7 +2,6 @@
 
 #include "pinloom/core/LibraryRepository.h"
 
-#include <QDateTime>
 #include <QList>
 #include <QStringList>
 #include <optional>
@@ -79,14 +78,6 @@ struct AnchorLibraryTagSummary {
     int anchorCount = 0;
 };
 
-struct AnchorLibraryHistoryItem {
-    int id = 0;
-    QString action;
-    int affectedCount = 0;
-    QDateTime timestamp;
-    bool undone = false;
-};
-
 class AnchorLibraryManagementService {
 public:
     explicit AnchorLibraryManagementService(ILibraryRepository &repository);
@@ -135,14 +126,15 @@ public:
     AnchorLibraryIntegrityReport inspectIntegrity() const;
     QList<AnchorLibraryTagSummary> tagSummary() const;
 
-    QList<AnchorLibraryHistoryItem> history() const;
     bool canUndo() const;
     AnchorLibraryOperationResult undoLast();
     void clearHistory();
 
 private:
     struct HistoryRecord {
-        AnchorLibraryHistoryItem item;
+        QString action;
+        int affectedCount = 0;
+        bool undone = false;
         LibraryBatchMutation undoMutation;
     };
 
@@ -158,7 +150,6 @@ private:
 
     ILibraryRepository &repository_;
     QList<HistoryRecord> history_;
-    int nextHistoryId_ = 1;
     quint64 observedContentRevision_ = 0;
 };
 

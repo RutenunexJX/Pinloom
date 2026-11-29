@@ -63,3 +63,18 @@ if a later reader request fails, already opened documents remain open.
 Rectangle capture, text-anchor capture, naming, drafts, library routing and
 Anchor return navigation continue in the paired reader. Generic Clip and
 Hyper+S remain part of Pinloom's resident launcher.
+
+## Windows 11 Explorer marks
+
+Double-click **Register Explorer Menu.cmd** in the Pinloom package.
+Windows asks for administrator consent to install the executable MSIX on this
+computer. The menu is enabled only for accounts that register a Pinloom CLI.
+Right-click a selected file or folder and choose **Pinloom
+标记…**. Edit its name, aliases, tags or pin state. Files also accept a named
+whole-file anchor. Each alias or tag occupies one line. Multiple selections
+are shown one at a time. Cancel leaves the current and remaining items alone.
+
+The editor uses the registered package's CLI and its configured local library.
+It works with a running Pinloom session or with the library closed. After
+moving the portable package, register again to update its path. To remove the
+menu, run `powershell -File .\Register-ExplorerMenu.ps1 -Unregister`.

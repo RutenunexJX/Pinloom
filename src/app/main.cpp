@@ -824,15 +824,6 @@ int main(int argc, char *argv[])
         return tags;
     };
     Pinloom::AnchorLibraryWindowOptions anchorLibraryOptions;
-    const auto pickFiles = [](QWidget *parent) {
-        return QFileDialog::getOpenFileNames(parent, QObject::tr("Choose files"), {}, QObject::tr("All files (*)"));
-    };
-    anchorLibraryOptions.addFilesHandler = [&commandPanel, &pickFiles](QWidget *parent) {
-        const auto files = pickFiles(parent);
-        if (files.isEmpty()) return QString{};
-        commandPanel->saveFiles(files, parent);
-        return commandPanel->statusText();
-    };
     anchorLibraryOptions.managementService = &anchorLibraryManagement;
     anchorLibraryOptions.archiveService = &anchorLibraryArchive;
     anchorLibraryOptions.repository = &repository;
@@ -1170,7 +1161,7 @@ int main(int argc, char *argv[])
         return true;
     };
     commandOptions.inboxSelectionProvider =
-        [&lastForegroundContext, &commandWindowForForegroundCapture, &pickFiles](QString *status) -> QStringList {
+        [&lastForegroundContext, &commandWindowForForegroundCapture](QString *status) -> QStringList {
         const bool useLastForegroundContext =
             commandWindowForForegroundCapture
             && commandWindowForForegroundCapture->isVisible()
@@ -1182,7 +1173,8 @@ int main(int argc, char *argv[])
         const Pinloom::ExplorerFileSelectionResult result =
             Pinloom::captureExplorerFileSelection(context);
         if (result.filePaths.isEmpty()) {
-            const auto files = pickFiles(commandWindowForForegroundCapture);
+            const auto files = QFileDialog::getOpenFileNames(commandWindowForForegroundCapture,
+                                                            QObject::tr("Choose files"), {}, QObject::tr("All files (*)"));
             if (status && files.isEmpty()) *status = QObject::tr("File selection canceled");
             return files;
         }

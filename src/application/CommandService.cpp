@@ -124,7 +124,10 @@ const QMap<QString, Spec> &specs()
                               {"keep", "ttlSeconds"}, true);
         auto inbox = metadata;
         inbox.insert("anchorName", s);
-        inbox.insert("path", s); inbox.insert("mode", choice({"link", "copy", "move"})); inbox.insert("destination", s);
+        inbox.insert("path", s);
+        add("inbox.lookup", {{"path", s}}, {"path"});
+        add("inbox.mark", inbox, {"path", "name", "aliases", "tags", "pinned"}, true);
+        inbox.insert("mode", choice({"link", "copy", "move"})); inbox.insert("destination", s);
         add("inbox.add", inbox, {"path"}, true);
         add("library.export", {{"path", s}, {"overwrite", b}, {"dryRun", b}}, {"path"});
         add("library.import", {{"path", s}, {"mode", choice({"merge", "replace"})}}, {"path", "mode"}, true);
@@ -672,8 +675,15 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
         if (method == "clip.purge") return {{"id", id}, {"state", "purged"}};
         return versioned(clipCommandJson(*target.findClip(clip.id)));
     }
-    if (method == "inbox.add") {
+    if (method == "inbox.lookup") {
+        const auto path = absolutePath(p["path"].toString(), base);
+        const auto existing = findFileResource(library_, path);
+        if (!existing) return {{"exists", false}};
+        return {{"exists", true}, {"resource", resourceResult(*existing)}};
+    }
+    if (method == "inbox.add" || method == "inbox.mark") {
         InboxFileSaveRequest request;
+        request.replaceMetadata = method == "inbox.mark";
         request.anchorName = p["anchorName"].toString();
         request.filePath = absolutePath(p["path"].toString(), base);
         request.name = p["name"].toString(); request.aliases = strings(p["aliases"]); request.tags = strings(p["tags"]);
@@ -686,7 +696,6 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
         const auto path = request.mode == InboxFileArchiveMode::Link ? request.filePath
             : managedInboxFilePath(request.filePath, request.managedLibraryDirectory);
         const auto existing = findFileResource(library_, path);
-        const auto resourceId = existing ? existing->id : inboxResourceIdForPath(path);
         precondition(p, existing ? resourceVersion(*existing) : "absent");
         if (existing && existing->deleted) fail("invalid_state", "Restore this file from Trash before editing it", 4);
         if (mode != "link" && path != request.filePath && QFileInfo::exists(path))
@@ -694,10 +703,12 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
         if (dry) {
             PreviewLibrary preview(library_, clips_.clips());
             LibraryBatchMutation planned;
-            planned.upserts = {preparedInboxResource(existing, request, path)};
-            if (request.pinned) planned.resourcePinUpdates = {{resourceId, true}};
+            const auto resource = preparedInboxResource(library_, existing, request, path);
+            planned.upserts = {resource};
+            if (request.pinned || request.replaceMetadata)
+                planned.resourcePinUpdates = {{resource.id, request.pinned}};
             if (!preview.library.applyBatch(planned)) fail("identity_conflict", preview.library.lastError(), 4);
-            return {{"resourceId", resourceId}, {"path", path}, {"mode", mode}, {"source", request.filePath}};
+            return {{"resourceId", resource.id}, {"path", path}, {"mode", mode}, {"source", request.filePath}};
         }
         const auto saved = saveInboxFile(library_, request);
         if (!saved.success()) fail("storage_error", saved.status, 6);

@@ -1216,6 +1216,19 @@ void CoreSmokeTest::savesInboxFilesByStablePathAndSearchesMetadata()
         }
     }
     QCOMPARE(matchingPathCount, 1);
+
+    Resource relinked = *updated;
+    relinked.location = dir.filePath("Relinked.txt");
+    QVERIFY(repository.upsertResource(relinked));
+    QVERIFY(!findFileResource(repository, filePath));
+    InboxFileSaveRequest replacement;
+    replacement.filePath = filePath;
+    replacement.name = "Replacement";
+    const auto marked = saveInboxFile(repository, replacement);
+    QVERIFY(marked.success());
+    QVERIFY(marked.resourceId != relinked.id);
+    QCOMPARE(findFileResource(repository, filePath)->id, marked.resourceId);
+    QCOMPARE(repository.findResource(relinked.id)->location, relinked.location);
 }
 
 void CoreSmokeTest::archivesInboxFilesAndTagsFolders()

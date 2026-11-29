@@ -84,7 +84,6 @@ public:
     void setPendingInboxFiles(const QStringList &filePaths);
     QStringList pendingInboxFiles() const;
     bool saveInboxFromCommand(bool requireAnchor = false);
-    bool saveFiles(QStringList filePaths, QWidget *parent, bool requireAnchor = false);
     void focusCommand();
 
     QString statusText() const;
