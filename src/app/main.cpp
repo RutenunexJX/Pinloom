@@ -540,13 +540,6 @@ int main(int argc, char *argv[])
     std::optional<Pinloom::ForegroundTextTarget> pendingClipInsertionTarget;
     QWidget *activeClipInsertionWindow = nullptr;
 
-    Pinloom::ApplicationLaunchSettings applicationLaunchSettings;
-    applicationLaunchSettings.sumatraPdfExecutablePath =
-        runtimeSettings.sumatraPdfExecutablePath.trimmed();
-    const auto sumatraPdfExecutablePathProvider = [&runtimeSettings]() {
-        const QString configured = runtimeSettings.sumatraPdfExecutablePath.trimmed();
-        return configured.isEmpty() ? Pinloom::resolveSumatraPdfExecutablePath() : configured;
-    };
     const auto clipSearchHandler =
         [&clipHost](const QString &query, const Pinloom::ClipSearchOptions &options) -> QList<Pinloom::ClipSearchResult> {
         if (!clipHost || !clipHost->runtime()) {
@@ -688,8 +681,6 @@ int main(int argc, char *argv[])
     QMainWindow *commandWindowForForegroundCapture = nullptr;
     Pinloom::PinloomCommandPanel *commandPanel = nullptr;
     Pinloom::SumatraPdfViewerAdapterOptions pdfViewerOptions;
-    pdfViewerOptions.applicationLaunchSettings = applicationLaunchSettings;
-    pdfViewerOptions.executablePathProvider = sumatraPdfExecutablePathProvider;
     pdfViewerOptions.nativeReaderProfileDirectory = Pinloom::nativePdfReaderProfilePath(appDataPath);
     pdfViewerOptions.fileConfirmationHandler =
         [](const QString &documentTitle, QWidget *parent) {
@@ -757,7 +748,6 @@ int main(int argc, char *argv[])
     Pinloom::PinloomEntrySearchService entrySearchService(repository, clipSearchHandler);
     Pinloom::PinloomOpenServiceOptions openServiceOptions;
     openServiceOptions.clipInsertionHandler = clipInsertionHandler;
-    openServiceOptions.applicationLaunchSettings = applicationLaunchSettings;
     openServiceOptions.pdfViewerAdapter = &pdfViewerAdapter;
     openServiceOptions.pdfOriginalFallbackPrompt =
         [&window](const QString &sourceFilePath, int page, const QString &reason) {
@@ -873,12 +863,7 @@ int main(int argc, char *argv[])
         }
         return activated;
     };
-    anchorLibraryOptions.pdfPreviewOptionsProvider = [&runtimeSettings]() {
-        Pinloom::PdfLocatorPreviewRenderOptions previewOptions;
-        previewOptions.rendererExecutablePath = Pinloom::resolvePdfLocatorPreviewRendererPath(
-            runtimeSettings.sumatraPdfExecutablePath.trimmed());
-        return previewOptions;
-    };
+    anchorLibraryOptions.pdfPreviewOptionsProvider = [] { return Pinloom::PdfLocatorPreviewRenderOptions{}; };
     anchorLibraryOptions.locatorPreviewHandler = [&openService, &window](const Pinloom::AnchorLibraryFile &file,
                                                                          const Pinloom::AnchorLibraryAnchor &entry,
                                                                          QString *status) {
@@ -2162,7 +2147,7 @@ int main(int argc, char *argv[])
     };
 
     const auto resolveHostDocument =
-        [&repository, &findClip, &runtimeSettings](
+        [&repository, &findClip](
             const Pinloom::PinloomHostIdentity &identity, bool deferPreview = true)
             -> std::optional<Pinloom::PinloomHostDocument> {
         if (!identity.clipId.trimmed().isEmpty()) {
@@ -2238,9 +2223,6 @@ int main(int argc, char *argv[])
         }
 
         Pinloom::PdfLocatorPreviewRenderOptions previewOptions;
-        previewOptions.rendererExecutablePath =
-            Pinloom::resolvePdfLocatorPreviewRendererPath(
-                runtimeSettings.sumatraPdfExecutablePath.trimmed());
         return Pinloom::pinloomHostDocumentForResource(
             *resource,
             anchor,

@@ -3,6 +3,7 @@
 #include "pinloom/core/AnchorLocator.h"
 #include "pinloom/core/AnchorTarget.h"
 #include "pinloom/core/InboxFileCapture.h"
+#include "pinloom/core/SumatraPdfCommand.h"
 #include "pinloom/widgets/TextPreviewDialog.h"
 
 #include <QDesktopServices>
@@ -109,7 +110,7 @@ bool PinloomOpenService::open(const PinloomOpenTarget &target,
         if (isVisioAnchor(anchor)) return openVisio(target);
         if (isWordAnchor(anchor)) return openWord(target);
         if (isPowerPointAnchor(anchor)) return openPowerPoint(target);
-        if ((options_.pdfViewerAdapter && options_.pdfViewerAdapter->supportsAnchor(anchor))
+        if ((options_.pdfViewerAdapter && options_.pdfViewerAdapter->supportsAnchor(anchor, target.location))
             || target.resourceKind == ResourceKind::Pdf) {
             return openPdf(target, dialogParent);
         }
@@ -148,6 +149,10 @@ bool PinloomOpenService::open(const PinloomOpenTarget &target,
                                  : QStringLiteral("Inbox file no longer exists: %1")).arg(location));
             return false;
         }
+    }
+
+    if (wholeFile && isSumatraPdfAnchor(*target.anchor, location)) {
+        return openPdf(target, dialogParent);
     }
 
     QUrl targetUrl = urlForLocation(location);
@@ -380,7 +385,7 @@ bool PinloomOpenService::openPdf(const PinloomOpenTarget &target,
         return false;
     }
     if (!target.anchor.has_value()
-        || !options_.pdfViewerAdapter->supportsAnchor(target.anchor.value())) {
+        || !options_.pdfViewerAdapter->supportsAnchor(target.anchor.value(), target.location)) {
         setStatus(QStringLiteral("No PDF viewer adapter supports this Anchor"));
         return false;
     }

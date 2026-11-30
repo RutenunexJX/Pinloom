@@ -24,7 +24,7 @@ You can also drag PDFs onto pinloom_app.exe or pass one or more paths:
 Relative paths resolve against the caller's working directory. Use -- before
 file names beginning with a hyphen. Paths are passed as separate arguments,
 not evaluated by a shell. The reader is always resolved beside this executable.
-It does not use the Windows default PDF app or an external reader setting.
+The same bundled reader opens whole-file PDF anchors and older page, search and rectangle anchors.
 
 The existing configured Pinloom library determines the reader profile.
 --library can explicitly select a library for an isolated invocation:

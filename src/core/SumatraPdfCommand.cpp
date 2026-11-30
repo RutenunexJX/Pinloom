@@ -1,6 +1,5 @@
 #include "pinloom/core/SumatraPdfCommand.h"
 
-#include "pinloom/core/ApplicationLaunchSettings.h"
 #include "pinloom/core/AnchorTarget.h"
 
 #include <QCoreApplication>
@@ -11,8 +10,6 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
-#include <QStandardPaths>
-#include <QUrl>
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -232,24 +229,12 @@ QString openParameterText(QString value)
 
 QString targetFilePath(const Anchor &anchor, const QString &fallbackFilePath)
 {
-    return resolveAnchorTarget(anchor, {}, fallbackFilePath).value;
+    return localPathFromAnchorTarget(resolveAnchorTarget(anchor, {}, fallbackFilePath).value);
 }
 
-QStringList defaultExecutablePaths()
+bool isPdfFile(const QString &path)
 {
-    QStringList paths = {
-        QStringLiteral("D:/__software_install_dir/__SumatraPDF/SumatraPDF.exe"),
-        QStringLiteral("C:/Program Files/SumatraPDF/SumatraPDF.exe"),
-        QStringLiteral("C:/Program Files (x86)/SumatraPDF/SumatraPDF.exe"),
-    };
-
-    const QString localData = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
-    if (!localData.trimmed().isEmpty()) {
-        QDir dir(localData);
-        dir.cdUp();
-        paths.append(dir.filePath(QStringLiteral("SumatraPDF/SumatraPDF.exe")));
-    }
-    return paths;
+    return QFileInfo(path).suffix().compare(QLatin1String("pdf"), Qt::CaseInsensitive) == 0;
 }
 
 } // namespace
@@ -270,11 +255,12 @@ bool isSumatraPdfLocatorType(const QString &locatorType)
         || type == QLatin1String("pdf.page");
 }
 
-bool isSumatraPdfAnchor(const Anchor &anchor)
+bool isSumatraPdfAnchor(const Anchor &anchor, const QString &fallbackFilePath)
 {
     QString parseError;
     const QJsonObject locator = parseLocatorJson(anchor.locatorJson, &parseError);
     const QString type = effectiveLocatorType(anchor, locator);
+    if (type == QLatin1String("file.open")) return isPdfFile(targetFilePath(anchor, fallbackFilePath));
     if (isSumatraPdfLocatorType(type)) {
         return true;
     }
@@ -289,57 +275,17 @@ QString pairedSumatraPdfExecutablePath()
     return QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("reader/SumatraPDF.exe"));
 }
 
-QString resolveSumatraPdfExecutablePath()
-{
-    const QString configured = qEnvironmentVariable("PINLOOM_SUMATRAPDF_PATH").trimmed();
-    if (!configured.isEmpty()) {
-        return configured;
-    }
-
-    const QString bundled = pairedSumatraPdfExecutablePath();
-    if (QFileInfo(bundled).isFile()) {
-        return QDir::toNativeSeparators(bundled);
-    }
-
-    for (const QString &path : defaultExecutablePaths()) {
-        if (QFileInfo::exists(path)) {
-            return QDir::toNativeSeparators(path);
-        }
-    }
-    return {};
-}
-
-QString resolveSumatraPdfExecutablePath(const ApplicationLaunchSettings &settings)
-{
-    const QString configured = settings.sumatraPdfExecutablePath.trimmed();
-    return configured.isEmpty() ? resolveSumatraPdfExecutablePath() : configured;
-}
-
 SumatraPdfCommandResult buildSumatraPdfCommand(const Anchor &anchor,
-                                               const QString &fallbackFilePath,
-                                               const ApplicationLaunchSettings &settings)
-{
-    return buildSumatraPdfCommand(anchor,
-                                  fallbackFilePath,
-                                  resolveSumatraPdfExecutablePath(settings));
-}
-
-SumatraPdfCommandResult buildSumatraPdfCommand(const Anchor &anchor,
-                                               const QString &fallbackFilePath,
-                                               const QString &executablePath)
+                                               const QString &fallbackFilePath)
 {
     SumatraPdfCommandResult result;
-    result.command.executablePath = executablePath.trimmed();
-    if (result.command.executablePath.isEmpty()) {
-        result.error = QStringLiteral("SumatraPDF executable is not configured/found");
-        return result;
-    }
-
-    result.command.filePath = targetFilePath(anchor, fallbackFilePath);
-    if (result.command.filePath.isEmpty()) {
+    result.command.executablePath = pairedSumatraPdfExecutablePath();
+    const QString filePath = targetFilePath(anchor, fallbackFilePath);
+    if (filePath.isEmpty()) {
         result.error = QStringLiteral("SumatraPDF target file is missing");
         return result;
     }
+    result.command.filePath = QFileInfo(filePath).absoluteFilePath();
 
     QString parseError;
     const QJsonObject locator = parseLocatorJson(anchor.locatorJson, &parseError);
@@ -349,6 +295,10 @@ SumatraPdfCommandResult buildSumatraPdfCommand(const Anchor &anchor,
     }
 
     const QString locatorType = effectiveLocatorType(anchor, locator);
+    if (locatorType == QLatin1String("file.open") && isPdfFile(result.command.filePath)) {
+        result.command.arguments = {result.command.filePath};
+        return result;
+    }
     if (!isSumatraPdfLocatorType(locatorType)) {
         result.error = QStringLiteral("SumatraPDF locator type is unsupported");
         return result;
@@ -368,7 +318,6 @@ SumatraPdfCommandResult buildSumatraPdfCommand(const Anchor &anchor,
     result.command.page = page;
 
     QStringList arguments;
-    arguments.append(QStringLiteral("-reuse-instance"));
     arguments.append(QStringLiteral("-page"));
     arguments.append(QString::number(page));
 

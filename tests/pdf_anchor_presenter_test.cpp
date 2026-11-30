@@ -70,7 +70,7 @@ PdfAnchorPresentationRequest presentationRequest(const QString &source,
     request.sourceCommand.executablePath = QStringLiteral("C:/Tools/SumatraPDF.exe");
     request.sourceCommand.filePath = source;
     request.sourceCommand.arguments = {
-        QStringLiteral("-reuse-instance"), QStringLiteral("-page"),
+        QStringLiteral("-page"),
         QStringLiteral("1"), QStringLiteral("-zoom"), QStringLiteral("250"),
         QStringLiteral("-scroll"), QStringLiteral("10,20"), source,
     };
@@ -164,8 +164,7 @@ void PdfAnchorPresenterTest::generatesAndLaunchesPageOnlyPreviewWithoutBlocking(
     QVERIFY(launched.filePath != source);
     QVERIFY(launched.filePath.contains(QStringLiteral("Pinloom Preview")));
     QCOMPARE(launched.arguments,
-             QStringList({QStringLiteral("-reuse-instance"),
-                          QStringLiteral("-page"),
+             QStringList({QStringLiteral("-page"),
                           QStringLiteral("1"),
                           launched.filePath}));
     QVERIFY(!launched.arguments.contains(QStringLiteral("-scroll")));
@@ -342,9 +341,6 @@ void PdfAnchorPresenterTest::openServiceOffersExplicitOriginalPdfFallback()
     FailingPresenter presenter;
     QList<SumatraPdfCommand> launches;
     SumatraPdfViewerAdapterOptions adapterOptions;
-    adapterOptions.executablePathProvider = []() {
-        return QStringLiteral("C:/Tools/SumatraPDF.exe");
-    };
     adapterOptions.pdfAnchorPresenter = &presenter;
     adapterOptions.launchHandler = [&launches](const SumatraPdfCommand &command,
                                                QString *) {
@@ -368,8 +364,7 @@ void PdfAnchorPresenterTest::openServiceOffersExplicitOriginalPdfFallback()
     QTRY_COMPARE_WITH_TIMEOUT(launches.size(), 1, 1000);
     QCOMPARE(launches.first().filePath, resource.location);
     QCOMPARE(launches.first().arguments,
-             QStringList({QStringLiteral("-reuse-instance"),
-                          QStringLiteral("-page"),
+             QStringList({QStringLiteral("-page"),
                           QStringLiteral("4"),
                           resource.location}));
     QVERIFY(service.statusText().contains(QStringLiteral("original PDF fallback"),

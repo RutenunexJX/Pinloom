@@ -12,7 +12,6 @@
 #include <QFutureWatcher>
 #include <QJsonDocument>
 #include <QPointer>
-#include <QProcess>
 #include <QSharedPointer>
 #include <QThread>
 #include <QTimer>
@@ -140,7 +139,6 @@ SumatraPdfCommand pageOnlyCommand(const SumatraPdfCommand &source)
     command.filePath = source.filePath;
     command.page = source.page;
     command.arguments = {
-        QStringLiteral("-reuse-instance"),
         QStringLiteral("-page"),
         QString::number(source.page),
         source.filePath,
@@ -236,7 +234,7 @@ bool sumatraPdfJumpMatches(const SumatraPdfDdeFileState &state,
         }
         return false;
     }
-    if (state.page != command.page) {
+    if (command.page > 0 && state.page != command.page) {
         if (diagnostics) {
             *diagnostics = QStringLiteral("active page is %1; expected %2")
                                .arg(state.page)
@@ -296,6 +294,7 @@ public:
         presenter = options.pdfAnchorPresenter;
         if (!presenter) {
             SumatraAnnotatedCopyPresenterOptions presenterOptions;
+            presenterOptions.readerProfileDirectory = options.nativeReaderProfileDirectory;
             presenterOptions.launchHandler = options.launchHandler;
             presenterOptions.stateProvider = options.navigationStateProvider;
             presenterOptions.stateProviderRunsInWorker =
@@ -310,14 +309,6 @@ public:
                 std::move(presenterOptions), q);
             presenter = ownedPresenter.get();
         }
-    }
-
-    QString executablePath() const
-    {
-        return options.executablePathProvider
-            ? options.executablePathProvider().trimmed()
-            : resolveSumatraPdfExecutablePath(
-                  options.applicationLaunchSettings);
     }
 
     SumatraPdfDdeFileState navigationState(int timeoutMilliseconds) const
@@ -431,14 +422,7 @@ public:
     bool launch(const SumatraPdfCommand &command, QString *error) const
     {
         if (options.launchHandler) return options.launchHandler(command, error);
-        const QFileInfo executable(command.executablePath);
-        if (!executable.exists() || !executable.isFile()) {
-            if (error) *error = QStringLiteral(
-                "SumatraPDF executable is not configured/found");
-            return false;
-        }
-        return QProcess::startDetached(command.executablePath,
-                                       command.arguments);
+        return startPairedPdfReader(command.arguments, options.nativeReaderProfileDirectory, error);
     }
 
     PdfViewerOpenStartResult open(const PdfViewerOpenRequest &request,
@@ -447,9 +431,7 @@ public:
         cancelPending();
         PdfViewerOpenStartResult start;
         const SumatraPdfCommandResult commandResult =
-            buildSumatraPdfCommand(request.anchor,
-                                   request.fallbackFilePath,
-                                   executablePath());
+            buildSumatraPdfCommand(request.anchor, request.fallbackFilePath);
         if (!commandResult.success()) {
             start.error = commandResult.error;
             return start;
@@ -480,7 +462,7 @@ public:
             const auto profile = options.nativeReaderProfileDirectory;
             const auto canceled = context->canceled;
             watcher->setFuture(QtConcurrent::run([command, profile, locator, canceled]() {
-                return openNativePdfReader(command.executablePath, profile, command.filePath, locator, canceled);
+                return openNativePdfReader(profile, command.filePath, locator, canceled);
             }));
             return start;
         }
@@ -568,7 +550,7 @@ public:
             const auto command = current->command;
             handleState(id, options.navigationStateProvider
                 ? options.navigationStateProvider(140)
-                : requestConfiguredPdfReaderState(command.executablePath, command.filePath, command.page, 140));
+                : requestPairedPdfReaderState(command.executablePath, command.filePath, command.page, 140));
             return;
         }
         auto *watcher = new QFutureWatcher<SumatraPdfDdeFileState>(q);
@@ -587,7 +569,7 @@ public:
         watcher->setFuture(QtConcurrent::run([provider, command]() {
             return provider
                 ? provider(140)
-                : requestConfiguredPdfReaderState(command.executablePath, command.filePath, command.page, 140);
+                : requestPairedPdfReaderState(command.executablePath, command.filePath, command.page, 140);
         }));
     }
 
@@ -737,9 +719,9 @@ bool SumatraPdfViewerAdapter::supportsContext(
     return isSumatraPdfForegroundWindow(context);
 }
 
-bool SumatraPdfViewerAdapter::supportsAnchor(const Anchor &anchor) const
+bool SumatraPdfViewerAdapter::supportsAnchor(const Anchor &anchor, const QString &fallbackFilePath) const
 {
-    return isSumatraPdfAnchor(anchor);
+    return isSumatraPdfAnchor(anchor, fallbackFilePath);
 }
 
 PdfViewerCaptureResult SumatraPdfViewerAdapter::captureRectangle(

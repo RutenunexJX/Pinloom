@@ -47,7 +47,7 @@ private slots:
     void buildsSumatraPdfViewRectCommand();
     void buildsSumatraPdfTextCommand();
     void reportsMissingSumatraPdfTargetPath();
-    void resolvesSumatraPdfExecutableFromEnvironment();
+    void oldPdfReaderOverrideUsesBundledReader();
     void defaultsApplicationLaunchSettings();
     void appliesExplicitApplicationLaunchSettings();
     void buildsExcelRangeCommand();
@@ -283,14 +283,13 @@ void CoreSmokeTest::buildsSumatraPdfRectCommand()
 
     QVERIFY(isSumatraPdfAnchor(anchor));
     const SumatraPdfCommandResult result =
-        buildSumatraPdfCommand(anchor, QString(), QStringLiteral("C:/Tools/SumatraPDF.exe"));
+        buildSumatraPdfCommand(anchor, QString());
 
     QVERIFY2(result.success(), qPrintable(result.error));
-    QCOMPARE(result.command.executablePath, QStringLiteral("C:/Tools/SumatraPDF.exe"));
+    QCOMPARE(result.command.executablePath, pairedSumatraPdfExecutablePath());
     QCOMPARE(result.command.filePath, anchor.targetFile);
     QCOMPARE(result.command.arguments,
-             QStringList({QStringLiteral("-reuse-instance"),
-                          QStringLiteral("-page"),
+             QStringList({QStringLiteral("-page"),
                           QStringLiteral("12"),
                           QStringLiteral("-zoom"),
                           QStringLiteral("250"),
@@ -309,12 +308,11 @@ void CoreSmokeTest::buildsSumatraPdfViewRectCommand()
         "{\"type\":\"sumatrapdf.rect\",\"page\":12,\"rect\":[420,860,780,920],\"zoom\":250,\"unit\":\"pt\",\"mode\":\"viewrect\"}");
 
     const SumatraPdfCommandResult result =
-        buildSumatraPdfCommand(anchor, QString(), QStringLiteral("C:/Tools/SumatraPDF.exe"));
+        buildSumatraPdfCommand(anchor, QString());
 
     QVERIFY2(result.success(), qPrintable(result.error));
     QCOMPARE(result.command.arguments,
-             QStringList({QStringLiteral("-reuse-instance"),
-                          QStringLiteral("-page"),
+             QStringList({QStringLiteral("-page"),
                           QStringLiteral("12"),
                           QStringLiteral("-zoom"),
                           QStringLiteral("250"),
@@ -333,12 +331,11 @@ void CoreSmokeTest::buildsSumatraPdfTextCommand()
 
     QVERIFY(isSumatraPdfAnchor(anchor));
     const SumatraPdfCommandResult result =
-        buildSumatraPdfCommand(anchor, QString(), QStringLiteral("C:/Tools/SumatraPDF.exe"));
+        buildSumatraPdfCommand(anchor, QString());
 
     QVERIFY2(result.success(), qPrintable(result.error));
     QCOMPARE(result.command.arguments,
-             QStringList({QStringLiteral("-reuse-instance"),
-                          QStringLiteral("-page"),
+             QStringList({QStringLiteral("-page"),
                           QStringLiteral("12"),
                           QStringLiteral("-zoom"),
                           QStringLiteral("250"),
@@ -355,19 +352,23 @@ void CoreSmokeTest::reportsMissingSumatraPdfTargetPath()
     anchor.locatorJson = QStringLiteral("{\"page\":4}");
 
     const SumatraPdfCommandResult result =
-        buildSumatraPdfCommand(anchor, QString(), QStringLiteral("C:/Tools/SumatraPDF.exe"));
+        buildSumatraPdfCommand(anchor, QString());
 
     QVERIFY(!result.success());
     QCOMPARE(result.error, QStringLiteral("SumatraPDF target file is missing"));
 }
 
-void CoreSmokeTest::resolvesSumatraPdfExecutableFromEnvironment()
+void CoreSmokeTest::oldPdfReaderOverrideUsesBundledReader()
 {
     const bool hadValue = qEnvironmentVariableIsSet("PINLOOM_SUMATRAPDF_PATH");
     const QByteArray previous = qgetenv("PINLOOM_SUMATRAPDF_PATH");
 
     QVERIFY(qputenv("PINLOOM_SUMATRAPDF_PATH", "C:/Portable PDF/SumatraPDF.exe"));
-    const QString resolved = resolveSumatraPdfExecutablePath();
+    Anchor anchor;
+    anchor.targetFile = QStringLiteral("docs/spec.pdf");
+    anchor.locatorType = QStringLiteral("sumatrapdf.page");
+    anchor.locatorJson = QStringLiteral(R"({"page":4})");
+    const auto command = buildSumatraPdfCommand(anchor, {});
 
     if (hadValue) {
         QVERIFY(qputenv("PINLOOM_SUMATRAPDF_PATH", previous));
@@ -375,7 +376,10 @@ void CoreSmokeTest::resolvesSumatraPdfExecutableFromEnvironment()
         qunsetenv("PINLOOM_SUMATRAPDF_PATH");
     }
 
-    QCOMPARE(resolved, QStringLiteral("C:/Portable PDF/SumatraPDF.exe"));
+    QVERIFY2(command.success(), qPrintable(command.error));
+    QCOMPARE(command.command.filePath, QDir::current().absoluteFilePath(anchor.targetFile));
+    QCOMPARE(command.command.executablePath,
+             QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("reader/SumatraPDF.exe")));
 }
 
 void CoreSmokeTest::defaultsApplicationLaunchSettings()
@@ -394,48 +398,15 @@ void CoreSmokeTest::defaultsApplicationLaunchSettings()
     QVERIFY(!usesPowerShellLauncher(ExternalApplicationTarget::SumatraPDF));
     QCOMPARE(externalApplicationLabel(ExternalApplicationTarget::SumatraPDF),
              QStringLiteral("SumatraPDF"));
-
-    const bool hadValue = qEnvironmentVariableIsSet("PINLOOM_SUMATRAPDF_PATH");
-    const QByteArray previous = qgetenv("PINLOOM_SUMATRAPDF_PATH");
-
-    QVERIFY(qputenv("PINLOOM_SUMATRAPDF_PATH", "C:/Portable PDF/SumatraPDF.exe"));
-    QCOMPARE(resolveSumatraPdfExecutablePath(settings),
-             QStringLiteral("C:/Portable PDF/SumatraPDF.exe"));
-
-    Anchor anchor;
-    anchor.targetFile = QStringLiteral("E:/docs/spec.pdf");
-    anchor.locatorType = QStringLiteral("sumatrapdf.page");
-    anchor.locatorJson = QStringLiteral("{\"page\":4}");
-    const SumatraPdfCommandResult command = buildSumatraPdfCommand(anchor, QString(), settings);
-
-    if (hadValue) {
-        QVERIFY(qputenv("PINLOOM_SUMATRAPDF_PATH", previous));
-    } else {
-        qunsetenv("PINLOOM_SUMATRAPDF_PATH");
-    }
-
-    QVERIFY2(command.success(), qPrintable(command.error));
-    QCOMPARE(command.command.executablePath, QStringLiteral("C:/Portable PDF/SumatraPDF.exe"));
 }
 
 void CoreSmokeTest::appliesExplicitApplicationLaunchSettings()
 {
     ApplicationLaunchSettings settings;
-    settings.sumatraPdfExecutablePath = QStringLiteral(" C:/Pinned/SumatraPDF.exe ");
     settings.powerShellExecutablePath = QStringLiteral(" C:/Tools/PowerShell/powershell.exe ");
 
-    QCOMPARE(resolveSumatraPdfExecutablePath(settings), QStringLiteral("C:/Pinned/SumatraPDF.exe"));
     QCOMPARE(effectivePowerShellExecutablePath(settings),
              QStringLiteral("C:/Tools/PowerShell/powershell.exe"));
-
-    Anchor pdfAnchor;
-    pdfAnchor.targetFile = QStringLiteral("E:/docs/spec.pdf");
-    pdfAnchor.locatorType = QStringLiteral("sumatrapdf.page");
-    pdfAnchor.locatorJson = QStringLiteral("{\"page\":4}");
-    const SumatraPdfCommandResult pdfCommand =
-        buildSumatraPdfCommand(pdfAnchor, QString(), settings);
-    QVERIFY2(pdfCommand.success(), qPrintable(pdfCommand.error));
-    QCOMPARE(pdfCommand.command.executablePath, QStringLiteral("C:/Pinned/SumatraPDF.exe"));
 
     Anchor excelAnchor;
     excelAnchor.targetFile = QStringLiteral("E:/books/budget.xlsx");

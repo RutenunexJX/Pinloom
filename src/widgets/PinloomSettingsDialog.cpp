@@ -1,20 +1,14 @@
 #include "pinloom/widgets/PinloomUiControls.h"
 #include "pinloom/widgets/PinloomSettingsDialog.h"
 
-#include "pinloom/core/SumatraPdfCommand.h"
-#include "pinloom/widgets/PdfLocatorPreviewRenderer.h"
-
 #include <QCheckBox>
 #include <QDialogButtonBox>
-#include <QDir>
 #include <QFileDialog>
-#include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QSettings>
 #include <QSpinBox>
 #include <QScrollArea>
 #include <QScreen>
@@ -34,32 +28,6 @@ QStringList cleanedValues(const QStringList &values)
         }
     }
     return cleaned;
-}
-
-QString resolvedSumatraPdfPath(const QString &configuredPath)
-{
-    const QString configured = configuredPath.trimmed();
-    return configured.isEmpty() ? resolveSumatraPdfExecutablePath() : configured;
-}
-
-QString sumatraPdfStatusText(const QString &configuredPath)
-{
-    const QString resolved = resolvedSumatraPdfPath(configuredPath);
-    if (resolved.trimmed().isEmpty()) {
-        return QStringLiteral("Missing. Configure SumatraPDF.exe before using PDF anchors.");
-    }
-
-    const QFileInfo executable(resolved);
-    if (executable.exists() && executable.isFile()) {
-        const QString previewRenderer = resolvePdfLocatorPreviewRendererPath(executable.filePath());
-        return previewRenderer.isEmpty()
-            ? QStringLiteral("Reader ready; rectangle preview unavailable because sumatrapdf-tool.exe is missing: %1")
-                  .arg(QDir::toNativeSeparators(executable.filePath()))
-            : QStringLiteral("Reader and rectangle preview ready: %1")
-                  .arg(QDir::toNativeSeparators(executable.filePath()));
-    }
-
-    return QStringLiteral("Missing configured executable: %1").arg(QDir::toNativeSeparators(resolved));
 }
 
 QString clipPrivacyStatusText(bool automaticCapture,
@@ -103,27 +71,10 @@ PinloomSettingsDialog::PinloomSettingsDialog(const PinloomAppSettings &settings,
         sections->addWidget(card);
         return form;
     };
-    auto *applicationsForm = addSection(tr("Applications and sync"), QStringLiteral("settingsApplicationsSection"));
     auto *storageForm = addSection(tr("Storage and library"), QStringLiteral("settingsStorageSection"));
     auto *clipboardForm = addSection(tr("Clipboard and privacy"), QStringLiteral("settingsClipboardSection"));
     scroll->setWidget(content);
     root->addWidget(scroll, 1);
-
-    auto *pdfPathRow = new QWidget(this);
-    auto *pdfPathLayout = new QHBoxLayout(pdfPathRow);
-    pdfPathLayout->setContentsMargins(0, 0, 0, 0);
-    sumatraPdfPathEdit_ = Pinloom::Ui::lineEdit(settings.sumatraPdfExecutablePath, pdfPathRow);
-    sumatraPdfPathEdit_->setObjectName(QStringLiteral("sumatraPdfPathEdit"));
-    sumatraPdfPathEdit_->setProperty("pinloomTextRole", QStringLiteral("technical"));
-    auto *browsePdfButton = Pinloom::Ui::pushButton(tr("Browse"), pdfPathRow);
-    browsePdfButton->setObjectName(QStringLiteral("browseSumatraPdfButton"));
-    pdfPathLayout->addWidget(sumatraPdfPathEdit_, 1);
-    pdfPathLayout->addWidget(browsePdfButton);
-
-    sumatraPdfStatusLabel_ = Pinloom::Ui::label(sumatraPdfStatusText(settings.sumatraPdfExecutablePath), this);
-    sumatraPdfStatusLabel_->setObjectName(QStringLiteral("sumatraPdfStatusLabel"));
-    sumatraPdfStatusLabel_->setProperty("pinloomNotice", QStringLiteral("info"));
-    sumatraPdfStatusLabel_->setWordWrap(true);
 
     auto *dataDirectoryRow = new QWidget(this);
     auto *dataDirectoryLayout = new QHBoxLayout(dataDirectoryRow);
@@ -193,8 +144,6 @@ PinloomSettingsDialog::PinloomSettingsDialog(const PinloomAppSettings &settings,
     buttons->button(QDialogButtonBox::Ok)->setProperty(
         "pinloomControl", QStringLiteral("primary"));
 
-    applicationsForm->addRow(tr("SumatraPDF"), pdfPathRow);
-    applicationsForm->addRow(tr("SumatraPDF status"), sumatraPdfStatusLabel_);
     storageForm->addRow(tr("Data directory"), dataDirectoryRow);
     storageForm->addRow(tr("Data migration"), dataDirectoryStatusLabel_);
     clipboardForm->addRow(QString(), clipAutomaticCaptureCheck_);
@@ -222,17 +171,6 @@ PinloomSettingsDialog::PinloomSettingsDialog(const PinloomAppSettings &settings,
     const QSize available = screen()->availableGeometry().size() - QSize(48, 48);
     resize(QSize(800, 680).boundedTo(available));
 
-    connect(browsePdfButton, &QPushButton::clicked, this, [this]() {
-        const QString path = QFileDialog::getOpenFileName(this,
-                                                          tr("SumatraPDF Executable"),
-                                                          sumatraPdfPathEdit_->text());
-        if (!path.trimmed().isEmpty()) {
-            sumatraPdfPathEdit_->setText(path.trimmed());
-        }
-    });
-    connect(sumatraPdfPathEdit_, &QLineEdit::textChanged, this, [this](const QString &text) {
-        sumatraPdfStatusLabel_->setText(sumatraPdfStatusText(text));
-    });
     connect(browseDataDirectoryButton, &QPushButton::clicked, this, [this]() {
         const QString path = QFileDialog::getExistingDirectory(this,
                                                                tr("Pinloom Data Directory"),
@@ -259,7 +197,6 @@ PinloomSettingsDialog::PinloomSettingsDialog(const PinloomAppSettings &settings,
 PinloomAppSettings PinloomSettingsDialog::settings() const
 {
     PinloomAppSettings settings;
-    settings.sumatraPdfExecutablePath = sumatraPdfPathEdit_->text().trimmed();
     settings.dataDirectory = dataDirectoryEdit_->text().trimmed();
     settings.clipMaxTemporaryClips = clipMaxTemporaryClipsSpin_->value();
     settings.clipMaxTextBytes = clipMaxTextBytesSpin_->value();

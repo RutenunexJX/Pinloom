@@ -53,8 +53,6 @@ PinloomAppSettings pinloomDefaultAppSettings(const QString &dataDirectory)
 PinloomAppSettings loadPinloomAppSettings(QSettings &settings, const QString &dataDirectory)
 {
     PinloomAppSettings loaded = pinloomDefaultAppSettings(dataDirectory);
-    loaded.sumatraPdfExecutablePath =
-        settings.value(QStringLiteral("applications/sumatraPdfExecutablePath")).toString().trimmed();
     loaded.clipMaxTemporaryClips =
         settingsInt(settings, QStringLiteral("clip/maxTemporaryClips"), loaded.clipMaxTemporaryClips);
     loaded.clipMaxTextBytes =
@@ -79,8 +77,7 @@ PinloomAppSettings loadPinloomAppSettings(QSettings &settings, const QString &da
 
 void savePinloomAppSettings(QSettings &settings, const PinloomAppSettings &appSettings)
 {
-    settings.setValue(QStringLiteral("applications/sumatraPdfExecutablePath"),
-                      appSettings.sumatraPdfExecutablePath.trimmed());
+    settings.remove(QStringLiteral("applications/sumatraPdfExecutablePath"));
     settings.setValue(QStringLiteral("clip/maxTemporaryClips"), appSettings.clipMaxTemporaryClips);
     settings.setValue(QStringLiteral("clip/maxTextBytes"), appSettings.clipMaxTextBytes);
     settings.setValue(QStringLiteral("clip/temporaryTtlSeconds"), appSettings.clipTemporaryTtlSeconds);

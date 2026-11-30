@@ -48,7 +48,7 @@ Run `schema` for required fields, allowed values, types, and bounds. Unknown par
 | Resolve and navigate | `entry.resolve`, `entry.open`, `operation.get`, `operation.cancel` | `resourceId`, optional `anchorId`; operation `id` |
 | GUI views | `view.open`, `view.inspect` | `view` (`anchors`, `anchors_trash`, `clips`, `history`, `trash`, `command`), optional query or IDs |
 
-Tags are the product's classification model. Stable IDs survive updates and trash/restore. Permanent deletion requires an item already in trash. Anchor versions cover their entire parent resource, so concurrent changes to another anchor on the same resource also conflict. Purging an Inbox entry removes metadata; it does not delete the target file. A file of any extension can have named whole-file anchors. Pass `anchorName` to `inbox.add` to save a `file.open` anchor alongside the file's tags and aliases. A whole-file anchor opens the file with its Windows association. Reusing the path and anchor name preserves both IDs. Upgrading removes directory registrations and preserves existing file and anchor records.
+Tags are the product's classification model. Stable IDs survive updates and trash/restore. Permanent deletion requires an item already in trash. Anchor versions cover their entire parent resource, so concurrent changes to another anchor on the same resource also conflict. Purging an Inbox entry removes metadata; it does not delete the target file. A file of any extension can have named whole-file anchors. Pass `anchorName` to `inbox.add` to save a `file.open` anchor alongside the file's tags and aliases. Whole-file PDF anchors open in the bundled reader. Other whole-file anchors use their Windows association. Reusing the path and anchor name preserves both IDs. Upgrading removes directory registrations and preserves existing file and anchor records.
 
 To add an anchor to an existing parent, supply its `resourceId` and version from `resource.get`. Without a `resourceId`, `anchor.create` creates a parent and returns both IDs. Changing a locator and metadata is one transaction. Local target paths and structured locators use existing product validators. Web targets accept HTTP/HTTPS URIs and file targets accept local paths/file URIs.
 
@@ -88,7 +88,7 @@ Use `--start-gui` to connect to the exact selected library or start the sibling 
 
 `capture.pdf` returns `state: saved` only after commit; dry-run returns `validated`. Each capture UUID owns one anchor. Captures from the same original PDF reuse its active resource while preserving existing metadata and anchors. Repeating the same normalized request returns its persisted IDs and `replayed: true`; a changed payload under an existing UUID is rejected. After an uncertain transport result, query `capture.status` with the same UUID and library before resubmitting the unchanged request. Pending GUI edits reject saves and preserve the reader's draft. Receipts live with the anchor; explicit permanent deletion removes the receipt.
 
-Native captures reopen the original PDF through the matching custom SumatraPDF executable and `pinloom-reader/v1`. The adapter reports `located`/`positionVerified: true` only after the reader applies the page-space selection and acknowledges it. A changed source, incompatible reader or active capture returns a failure. Reader startup uses a per-library `reader-profile` directory. Configure the custom SumatraPDF executable in Pinloom's existing application settings. Existing locators keep their previous adapter behavior.
+Native captures reopen the original PDF through the matching custom SumatraPDF executable and `pinloom-reader/v1`. The adapter reports `located`/`positionVerified: true` only after the reader applies the page-space selection and acknowledges it. A changed source, incompatible reader or active capture returns a failure. Reader startup uses a per-library `reader-profile` directory. Legacy page, search and rectangle anchors also open in the bundled reader.
 
 Legacy page navigation and annotated-copy previews use the custom reader's read-only `page-state` query when available, matching its executable and active PDF path. The query does not switch tabs. Readers without this bridge retain DDE verification. Legacy success continues to report `open_requested` with `positionVerified: false`; a page match alone does not prove a text search or rectangle display.
 
@@ -107,7 +107,7 @@ Legacy page navigation and annotated-copy previews use the custom reader's read-
 | PowerPoint | `powerpoint.shape` | Existing adapter launch result; external position unverified |
 | Visio | `visio.shape` | Existing adapter launch result; external position unverified |
 
-PDF/Office need their existing external applications and locator-specific fields. The CLI introduces no OCR or new adapters. Saved Clips can be created and managed but have no CLI automatic-paste command.
+PDF anchors use the bundled reader. Office anchors require their respective applications. Each locator requires its own fields. The CLI introduces no OCR or new adapters. Saved Clips can be created and managed but have no CLI automatic-paste command.
 
 ## Portable example
 

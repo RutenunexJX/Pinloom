@@ -96,7 +96,7 @@ public:
 
     virtual QString adapterId() const = 0;
     virtual bool supportsContext(const ForegroundAppWindowContext &context) const = 0;
-    virtual bool supportsAnchor(const Anchor &anchor) const = 0;
+    virtual bool supportsAnchor(const Anchor &anchor, const QString &fallbackFilePath = {}) const = 0;
     virtual PdfViewerCaptureResult captureRectangle(
         const PdfViewerCaptureRequest &request) = 0;
     virtual PdfViewerOpenStartResult open(

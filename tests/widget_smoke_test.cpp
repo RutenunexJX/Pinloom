@@ -3160,7 +3160,6 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     QVERIFY(QDir().mkpath(dataDirectory));
 
     PinloomAppSettings saved = pinloomDefaultAppSettings(dataDirectory);
-    saved.sumatraPdfExecutablePath = QStringLiteral("C:/Tools/SumatraPDF.exe");
     saved.clipMaxTemporaryClips = 42;
     saved.clipMaxTextBytes = 4096;
     saved.clipTemporaryTtlSeconds = 3600;
@@ -3173,12 +3172,12 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     {
         QSettings store(settingsPath, QSettings::IniFormat);
         savePinloomAppSettings(store, saved);
+        store.setValue("applications/sumatraPdfExecutablePath", "F:/obsolete/SumatraPDF.exe");
         store.sync();
     }
 
     QSettings store(settingsPath, QSettings::IniFormat);
     const PinloomAppSettings loaded = loadPinloomAppSettings(store, saved.dataDirectory);
-    QCOMPARE(loaded.sumatraPdfExecutablePath, saved.sumatraPdfExecutablePath);
     QCOMPARE(loaded.dataDirectory, saved.dataDirectory);
     QCOMPARE(loaded.clipMaxTemporaryClips, 42);
     QCOMPARE(loaded.clipMaxTextBytes, 4096);
@@ -3198,8 +3197,10 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     QCOMPARE(policy.excludedSourceApps, saved.clipExcludedSourceApps);
 
     PinloomSettingsDialog dialog(loaded);
-    auto *sumatraPdfStatusLabel = dialog.findChild<QLabel *>(QStringLiteral("sumatraPdfStatusLabel"));
-    auto *pdfPathEdit = dialog.findChild<QLineEdit *>(QStringLiteral("sumatraPdfPathEdit"));
+    for (const auto *name : {"settingsApplicationsSection", "sumatraPdfPathEdit",
+                             "browseSumatraPdfButton", "sumatraPdfStatusLabel"}) {
+        QVERIFY(!dialog.findChild<QWidget *>(name));
+    }
     auto *dataDirEdit = dialog.findChild<QLineEdit *>(QStringLiteral("dataDirectoryEdit"));
     auto *dataDirStatus = dialog.findChild<QLabel *>(QStringLiteral("dataDirectoryStatusLabel"));
     auto *historySpin = dialog.findChild<QSpinBox *>(QStringLiteral("clipMaxTemporaryClipsSpin"));
@@ -3211,8 +3212,6 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     auto *blacklistEdit = dialog.findChild<QLineEdit *>(QStringLiteral("clipExcludedSourceAppsEdit"));
     auto *markersEdit = dialog.findChild<QLineEdit *>(QStringLiteral("clipSensitiveTextMarkersEdit"));
     auto *privacyStatus = dialog.findChild<QLabel *>(QStringLiteral("clipPrivacyStatusLabel"));
-    QVERIFY(sumatraPdfStatusLabel);
-    QVERIFY(pdfPathEdit);
     QVERIFY(!dialog.findChild<QLineEdit *>("obsidianVaultPathEdit"));
     QVERIFY(dataDirEdit);
     QVERIFY(dataDirStatus);
@@ -3226,13 +3225,10 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     QVERIFY(blacklistEdit);
     QVERIFY(markersEdit);
     QVERIFY(privacyStatus);
-    QVERIFY(!sumatraPdfStatusLabel->text().trimmed().isEmpty());
     QVERIFY(privacyStatus->text().contains(QStringLiteral("excluded apps")));
     QVERIFY(!dataDirEdit->isReadOnly());
     QVERIFY(dataDirStatus->text().contains(QStringLiteral("next Pinloom start")));
 
-    pdfPathEdit->setText(QStringLiteral("D:/Portable/SumatraPDF.exe"));
-    QVERIFY(sumatraPdfStatusLabel->text().contains(QStringLiteral("SumatraPDF.exe")));
     historySpin->setValue(7);
     sizeSpin->setValue(2048);
     ttlSpin->setValue(120);
@@ -3242,7 +3238,8 @@ void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
     markersEdit->setText(QStringLiteral("TOKEN=, PRIVATE "));
 
     const PinloomAppSettings edited = dialog.settings();
-    QCOMPARE(edited.sumatraPdfExecutablePath, QStringLiteral("D:/Portable/SumatraPDF.exe"));
+    savePinloomAppSettings(store, edited);
+    QVERIFY(!store.contains("applications/sumatraPdfExecutablePath"));
     QCOMPARE(edited.dataDirectory, saved.dataDirectory);
     QCOMPARE(edited.clipMaxTemporaryClips, 7);
     QCOMPARE(edited.clipMaxTextBytes, 2048);
@@ -4883,16 +4880,32 @@ void WidgetSmokeTest::inboxCommandSavesAndOpensWholeFileAnchors()
     CapturingUrlHandler handler;
     QDesktopServices::setUrlHandler("file", &handler, "openUrl");
     const auto resetHandler = qScopeGuard([] { QDesktopServices::unsetUrlHandler("file"); });
-    PinloomPanel search(repository);
+    QList<SumatraPdfCommand> launches;
+    SumatraPdfViewerAdapterOptions adapterOptions;
+    adapterOptions.launchHandler = [&](const SumatraPdfCommand &command, QString *) {
+        launches.append(command);
+        return true;
+    };
+    SumatraPdfViewerAdapter adapter(repository, adapterOptions);
+    PinloomPanelOptions panelOptions;
+    panelOptions.pdfViewerAdapter = &adapter;
+    PinloomPanel search(repository, panelOptions);
     search.setSearchText("Open bench file");
     const auto target = search.currentOpenTarget();
     QVERIFY(target.anchor);
     QCOMPARE(target.anchor->id, saved->anchors.first().id);
     QVERIFY(search.activateCurrentOpenTarget());
-    QCOMPARE(handler.lastUrl.toLocalFile(), normalizedInboxFilePath(file.fileName()));
+    const bool pdf = QFileInfo(filename).suffix() == QLatin1String("pdf");
+    QCOMPARE(launches.size(), pdf ? 1 : 0);
+    if (pdf) {
+        QCOMPARE(launches.first().executablePath, pairedSumatraPdfExecutablePath());
+        QCOMPARE(launches.first().arguments, QStringList{normalizedInboxFilePath(file.fileName())});
+    } else {
+        QCOMPARE(handler.lastUrl.toLocalFile(), normalizedInboxFilePath(file.fileName()));
+    }
     QVERIFY(file.remove());
     QVERIFY(!search.activateCurrentOpenTarget());
-    QCOMPARE(handler.openCount, 1);
+    QCOMPARE(handler.openCount, pdf ? 0 : 1);
 }
 
 void WidgetSmokeTest::commandPanelInboxNewCommandSavesPendingFile()
@@ -8272,9 +8285,6 @@ void WidgetSmokeTest::panelLaunchesSumatraPdfAnchorWithInjectedExecutor()
     SumatraPdfCommand capturedCommand;
     QStringList statusNotifications;
     SumatraPdfViewerAdapterOptions adapterOptions;
-    adapterOptions.executablePathProvider = []() {
-        return QStringLiteral("C:/Tools/SumatraPDF.exe");
-    };
     adapterOptions.launchHandler = [&](const SumatraPdfCommand &command,
                                        QString *error) {
         Q_UNUSED(error);
@@ -8295,10 +8305,9 @@ void WidgetSmokeTest::panelLaunchesSumatraPdfAnchorWithInjectedExecutor()
 
     QVERIFY(panel.activateCurrentOpenTarget());
     QVERIFY(launched);
-    QCOMPARE(capturedCommand.executablePath, QStringLiteral("C:/Tools/SumatraPDF.exe"));
+    QCOMPARE(capturedCommand.executablePath, pairedSumatraPdfExecutablePath());
     QCOMPARE(capturedCommand.arguments,
-             QStringList({QStringLiteral("-reuse-instance"),
-                          QStringLiteral("-page"),
+             QStringList({QStringLiteral("-page"),
                           QStringLiteral("12"),
                           resource.location}));
     QTRY_COMPARE_WITH_TIMEOUT(panel.statusText(),
@@ -8339,9 +8348,6 @@ void WidgetSmokeTest::panelDelegatesRectangleAnchorToInjectedPresenter()
     PanelRecordingPdfPresenter presenter;
     int directLaunchCount = 0;
     SumatraPdfViewerAdapterOptions adapterOptions;
-    adapterOptions.executablePathProvider = []() {
-        return QStringLiteral("C:/Tools/SumatraPDF.exe");
-    };
     adapterOptions.pdfAnchorPresenter = &presenter;
     adapterOptions.launchHandler = [&](const SumatraPdfCommand &, QString *) {
         ++directLaunchCount;
@@ -9089,7 +9095,8 @@ void WidgetSmokeTest::panelReportsMissingSumatraPdfExecutable()
 
     QStringList statusNotifications;
     SumatraPdfViewerAdapterOptions adapterOptions;
-    adapterOptions.executablePathProvider = []() { return QString(); };
+    if (QFileInfo::exists(pairedSumatraPdfExecutablePath()))
+        QSKIP("This case requires a build without a packaged reader.");
     SumatraPdfViewerAdapter adapter(repository, adapterOptions);
     PinloomPanelOptions options;
     options.pdfViewerAdapter = &adapter;
@@ -9102,7 +9109,8 @@ void WidgetSmokeTest::panelReportsMissingSumatraPdfExecutable()
     QVERIFY(panel.selectFirstResult());
 
     QVERIFY(!panel.activateCurrentOpenTarget());
-    QCOMPARE(panel.statusText(), QStringLiteral("SumatraPDF executable is not configured/found"));
+    QVERIFY2(panel.statusText().contains(pairedSumatraPdfExecutablePath()), qPrintable(panel.statusText()));
+    QVERIFY(panel.statusText().contains("Restore the complete Pinloom package"));
     QCOMPARE(statusNotifications.last(), panel.statusText());
     QVERIFY(!repository.resourceUsage(resource.id).has_value());
 }

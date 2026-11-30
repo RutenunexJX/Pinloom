@@ -304,7 +304,7 @@ void PdfLocatorPreviewTest::legacyRegionMatchesNavigation()
         QCOMPARE(*region, QRectF(10, 12, 30, 20));
         QCOMPARE(preview.locatorRectangle, *region);
         QCOMPARE(preview.image.size(), QSize(30, 20));
-        const auto jump = buildSumatraPdfCommand(anchor, fixture.resource.location, QStringLiteral("SumatraPDF.exe"));
+        const auto jump = buildSumatraPdfCommand(anchor, fixture.resource.location);
         QVERIFY2(jump.success(), qPrintable(jump.error));
     }
 }
@@ -359,7 +359,7 @@ void PdfLocatorPreviewTest::pairedRuntimeGeometryAndFreshness()
             QCOMPARE(oldPreview.locatorRectangle, cold.locatorRectangle);
             QCOMPARE(oldPreview.image, cold.image);
             QCOMPARE(anchorLocatorRegion(old), anchorLocatorRegion(anchor));
-            QVERIFY(buildSumatraPdfCommand(old, resource.location, QStringLiteral("SumatraPDF.exe")).success());
+            QVERIFY(buildSumatraPdfCommand(old, resource.location).success());
         }
         qInfo() << "REAL_PREVIEW" << locator["page"].toInt() << cold.image.size() << "coldMs" << coldMs << "hotMs" << hotMs;
         const QString evidence = qEnvironmentVariable("PINLOOM_PREVIEW_EVIDENCE");
@@ -414,13 +414,11 @@ void PdfLocatorPreviewTest::pairedReaderLegacyNavigation()
     });
     SumatraPdfCommand launched;
     SumatraPdfViewerAdapterOptions options;
-    options.executablePathProvider = [&] { return reader; };
     options.navigationTimeoutMilliseconds = 10000;
     options.navigationPollMilliseconds = 100;
     options.launchHandler = [&](const SumatraPdfCommand &command, QString *error) {
         launched = command;
         QStringList arguments = command.arguments;
-        arguments.removeAll("-reuse-instance");
         arguments.prepend(profile);
         arguments.prepend("-appdata");
         auto child = std::make_unique<QProcess>();
@@ -431,7 +429,7 @@ void PdfLocatorPreviewTest::pairedReaderLegacyNavigation()
         return started;
     };
     options.navigationStateProvider = [&](int timeout) {
-        return requestConfiguredPdfReaderState(reader, launched.filePath, launched.page, timeout);
+        return requestPairedPdfReaderState(reader, launched.filePath, launched.page, timeout);
     };
     InMemoryLibraryRepository repository;
     SumatraPdfViewerAdapter adapter(repository, options);
@@ -452,7 +450,7 @@ void PdfLocatorPreviewTest::pairedReaderLegacyNavigation()
             request.anchor.locatorType = "sumatrapdf.rect";
             request.anchor.locatorJson = QString::fromUtf8(QJsonDocument(locator).toJson(QJsonDocument::Compact));
             request.cacheDirectory = directory.filePath("copies");
-            const auto command = buildSumatraPdfCommand(request.anchor, pdf, reader);
+            const auto command = buildSumatraPdfCommand(request.anchor, pdf);
             QVERIFY2(command.success(), qPrintable(command.error));
             QCOMPARE(command.command.highlightRect, expected);
             QCOMPARE(anchorLocatorRegion(request.anchor), std::optional<QRectF>(expected));
@@ -463,7 +461,7 @@ void PdfLocatorPreviewTest::pairedReaderLegacyNavigation()
             QVERIFY2(start.accepted(), qPrintable(start.error));
             QTRY_VERIFY_WITH_TIMEOUT(completed.has_value(), 15000);
             QVERIFY2(completed->succeeded(), qPrintable(completed->message + " " + completed->diagnostics));
-            const auto state = requestConfiguredPdfReaderState(reader, launched.filePath, launched.page, 500);
+            const auto state = requestPairedPdfReaderState(reader, launched.filePath, launched.page, 500);
             QVERIFY2(state.success(), qPrintable(state.error));
             QCOMPARE(state.page, locator["page"].toInt());
             qInfo() << "REAL_READER_LEGACY" << key << state.page << expected << completed->message;

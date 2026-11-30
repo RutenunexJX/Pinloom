@@ -266,7 +266,7 @@ void AnchorCaptureTest::readsLegacyLocatorWithoutRewritingIt()
     anchor.locatorJson = legacyLocator;
 
     const SumatraPdfCommandResult command = buildSumatraPdfCommand(
-        anchor, QString(), QStringLiteral("C:/Tools/SumatraPDF.exe"));
+        anchor, QString());
 
     QVERIFY2(command.success(), qPrintable(command.error));
     QCOMPARE(command.command.page, 8);
@@ -284,13 +284,12 @@ void AnchorCaptureTest::buildsAnchorCompatibleWithSumatraPdfExecutor()
     QVERIFY(isSumatraPdfAnchor(capture.anchor));
 
     const SumatraPdfCommandResult command =
-        buildSumatraPdfCommand(capture.anchor, QString(), QStringLiteral("C:/Tools/SumatraPDF.exe"));
+        buildSumatraPdfCommand(capture.anchor, QString());
 
     QVERIFY2(command.success(), qPrintable(command.error));
     QCOMPARE(command.command.filePath, QStringLiteral("E:/docs/clock.pdf"));
     QCOMPARE(command.command.arguments,
-             QStringList({QStringLiteral("-reuse-instance"),
-                          QStringLiteral("-page"),
+             QStringList({QStringLiteral("-page"),
                           QStringLiteral("12"),
                           QStringLiteral("-scroll"),
                           QStringLiteral("420,860"),
@@ -369,13 +368,12 @@ void AnchorCaptureTest::createsManualPdfRectAnchorCompatibleWithSumatraPdfExecut
     QVERIFY(isSumatraPdfAnchor(result.anchor));
 
     const SumatraPdfCommandResult command =
-        buildSumatraPdfCommand(result.anchor, QString(), QStringLiteral("C:/Tools/SumatraPDF.exe"));
+        buildSumatraPdfCommand(result.anchor, QString());
 
     QVERIFY2(command.success(), qPrintable(command.error));
     QCOMPARE(command.command.filePath, QStringLiteral("E:/docs/clock.pdf"));
     QCOMPARE(command.command.arguments,
-             QStringList({QStringLiteral("-reuse-instance"),
-                          QStringLiteral("-page"),
+             QStringList({QStringLiteral("-page"),
                           QStringLiteral("12"),
                           QStringLiteral("-scroll"),
                           QStringLiteral("420,860"),

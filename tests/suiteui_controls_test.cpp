@@ -72,14 +72,13 @@ private slots:
         auto *limit = settings.findChild<QSpinBox *>("clipMaxTemporaryClipsSpin");
         QVERIFY(scroll && toggle && content && drawer && limit);
         QCOMPARE(drawer->inherits("ElaDrawerArea"), Ui::usesEla());
-        for (const auto *name : {"settingsApplicationsSection", "settingsStorageSection", "settingsClipboardSection"}) {
+        for (const auto *name : {"settingsStorageSection", "settingsClipboardSection"}) {
             auto *card = settings.findChild<QWidget *>(name);
             QVERIFY(card);
             QCOMPARE(card->inherits("ElaScrollPageArea"), Ui::usesEla());
             QVERIFY(!card->accessibleName().isEmpty());
         }
         for (const auto &entry : QList<QPair<QString, QString>>{
-                 {"settingsApplicationsSection", "sumatraPdfPathEdit"},
                  {"settingsStorageSection", "dataDirectoryEdit"},
                  {"settingsClipboardSection", "clipAutomaticCaptureCheck"}}) {
             auto *card = settings.findChild<QWidget *>(entry.first);

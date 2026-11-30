@@ -1,7 +1,6 @@
 #include "pinloom/widgets/PdfLocatorPreviewRenderer.h"
 #include "pinloom/widgets/PinloomVisualTheme.h"
 
-#include "pinloom/core/SumatraPdfCommand.h"
 #include "pinloom/core/AnchorLocator.h"
 
 #include <QCryptographicHash>
@@ -256,7 +255,7 @@ bool PdfLocatorPreviewRenderResult::success() const
     return !cancelled && !image.isNull() && error.isEmpty();
 }
 
-QString resolvePdfLocatorPreviewRendererPath(const QString &sumatraPdfExecutablePath)
+QString resolvePdfLocatorPreviewRendererPath()
 {
     QStringList candidates;
     const QDir package(QCoreApplication::applicationDirPath());
@@ -265,13 +264,7 @@ QString resolvePdfLocatorPreviewRendererPath(const QString &sumatraPdfExecutable
     const QString configured = qEnvironmentVariable("PINLOOM_SUMATRAPDF_TOOL_PATH").trimmed();
     if (!configured.isEmpty()) candidates.append(configured);
 
-    QString sumatraPath = sumatraPdfExecutablePath.trimmed();
-    if (sumatraPath.isEmpty()) sumatraPath = resolveSumatraPdfExecutablePath();
-    if (!sumatraPath.isEmpty()) {
-        candidates.append(QFileInfo(sumatraPath).dir().filePath(QStringLiteral("PinloomPdfPreview.exe")));
-        candidates.append(QFileInfo(sumatraPath).dir().filePath(QStringLiteral("sumatrapdf-tool.exe")));
-    }
-
+    candidates.append(package.filePath(QStringLiteral("reader/sumatrapdf-tool.exe")));
     for (const QString &candidate : candidates) {
         const QFileInfo info(candidate);
         if (info.exists() && info.isFile()) return QDir::toNativeSeparators(info.absoluteFilePath());

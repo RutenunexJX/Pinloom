@@ -506,7 +506,7 @@ private slots:
         snapshot(library, "clips");
 
         PinloomSettingsDialog settings(PinloomAppSettings{});
-        auto *path = settings.findChild<QLineEdit *>("sumatraPdfPathEdit");
+        auto *path = settings.findChild<QLineEdit *>("dataDirectoryEdit");
         QVERIFY(path && path->inherits("ElaLineEdit"));
         settings.resize(640, 440);
         settings.show();
@@ -710,7 +710,14 @@ private slots:
         anchors->setFocus();
         QTest::keyClick(anchors, Qt::Key_F, Qt::ControlModifier);
         QTRY_VERIFY(query->hasFocus());
+        auto *trash = window.findChild<QToolButton *>("anchorLibraryTrashButton");
+        auto *refresh = window.findChild<QToolButton *>("anchorLibraryRefreshButton");
+        QVERIFY(trash && refresh);
         QTest::keyClick(query, Qt::Key_Tab);
+        QTRY_VERIFY(trash->hasFocus());
+        QTest::keyClick(trash, Qt::Key_Tab);
+        QTRY_VERIFY(refresh->hasFocus());
+        QTest::keyClick(refresh, Qt::Key_Tab);
         QTRY_VERIFY(toggle->hasFocus());
         snapshot(window, "anchor-library-compact");
         anchors->setFocus();

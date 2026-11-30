@@ -53,7 +53,7 @@ QJsonObject resolveDeskGridPdfTarget(const QJsonObject &parameters, const QStrin
         const double page = stored.value("page").toVariant().toDouble(&validPage);
         if (!validPage || !std::isfinite(page) || page < 1 || page > 1000000 || page != std::floor(page))
             return commandError("invalid_locator", "The PDF anchor contains an invalid page number.", 3);
-        const auto located = buildSumatraPdfCommand(record->anchor, record->location, QStringLiteral("SumatraPDF.exe"));
+        const auto located = buildSumatraPdfCommand(record->anchor, record->location);
         if (!located.success()) return commandError("invalid_locator", located.error, 3);
         const auto type = anchorLocatorType(record->anchor);
         const bool text = type == "sumatrapdf.text";

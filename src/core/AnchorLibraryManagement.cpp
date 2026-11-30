@@ -1045,7 +1045,7 @@ AnchorValidationResult AnchorLibraryManagementService::validateAnchor(const Reso
     QString semanticError;
     if (isSumatraPdfLocatorType(type)) {
         const SumatraPdfCommandResult command = buildSumatraPdfCommand(
-            anchor, resource.location, QStringLiteral("SumatraPDF.exe"));
+            anchor, resource.location);
         semanticError = command.error;
     } else if (isExcelLocatorType(type)) {
         semanticError = buildExcelJumpCommand(anchor, resource.location).error;

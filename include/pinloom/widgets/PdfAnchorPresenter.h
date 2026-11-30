@@ -55,6 +55,7 @@ public:
 };
 
 struct SumatraAnnotatedCopyPresenterOptions {
+    QString readerProfileDirectory;
     std::function<bool(const SumatraPdfCommand &, QString *error)> launchHandler;
     std::function<SumatraPdfDdeFileState(int timeoutMilliseconds)> stateProvider;
     bool stateProviderRunsInWorker = false;

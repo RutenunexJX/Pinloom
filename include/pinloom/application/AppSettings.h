@@ -6,7 +6,6 @@ class QSettings;
 namespace Pinloom {
 
 struct PinloomAppSettings {
-    QString sumatraPdfExecutablePath;
     QString dataDirectory;
     int clipMaxTemporaryClips = 100;
     int clipMaxTextBytes = 256 * 1024;

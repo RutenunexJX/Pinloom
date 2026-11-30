@@ -456,9 +456,6 @@ void HostBridgeTest::hostOpenUsesSharedPdfAnchorPresenter()
     RecordingPdfPresenter presenter;
     int directLaunchCount = 0;
     SumatraPdfViewerAdapterOptions adapterOptions;
-    adapterOptions.executablePathProvider = []() {
-        return QStringLiteral("C:/Tools/SumatraPDF.exe");
-    };
     adapterOptions.launchHandler = [&directLaunchCount](
                                        const SumatraPdfCommand &, QString *) {
         ++directLaunchCount;

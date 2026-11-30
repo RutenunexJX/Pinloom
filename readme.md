@@ -1,6 +1,8 @@
 # Pinloom
 
-Pinloom 0.4.24 uses SQLite schema 17. In Windows 11, right-click a file or
+Pinloom 0.4.25 opens existing PDF anchors in its bundled reader. Page, search,
+rectangle, text selection and whole-file anchors work without a reader path in Settings.
+The library uses SQLite schema 17. In Windows 11, right-click a file or
 folder and choose **Pinloom 标记…** to edit its tags and aliases after registering
 the Explorer menu. Anchor Library now opens with search, Trash and refresh in
 one row, with filters directly below.
@@ -427,8 +429,8 @@ edit the selected item's name, aliases, tags, and pin state. For a file, enter a
 Window or run `inbox;new` with an Explorer selection. With no selection, the
 command opens a file picker. Use the default storage option to keep files in
 place. Saving the same path again adds metadata to its existing record.
-Search by alias, tag, or anchor name. Activating a whole-file anchor opens the
-file with its Windows association. PDF and Office anchors can locate a specific
+Search by alias, tag, or anchor name. Whole-file PDF anchors open in Pinloom’s bundled reader. Other whole-file
+anchors open with their Windows association. PDF and Office anchors can locate a specific
 position through their existing capture tools. Dropping plain text saves a Clip.
 
 Clip rows show when each item was captured. The resident Clip command view

@@ -8,8 +8,6 @@
 
 namespace Pinloom {
 
-struct ApplicationLaunchSettings;
-
 struct SumatraPdfCommand {
     QString executablePath;
     QString filePath;
@@ -28,15 +26,9 @@ struct SumatraPdfCommandResult {
 };
 
 bool isSumatraPdfLocatorType(const QString &locatorType);
-bool isSumatraPdfAnchor(const Anchor &anchor);
+bool isSumatraPdfAnchor(const Anchor &anchor, const QString &fallbackFilePath = {});
 QString pairedSumatraPdfExecutablePath();
-QString resolveSumatraPdfExecutablePath();
-QString resolveSumatraPdfExecutablePath(const ApplicationLaunchSettings &settings);
 SumatraPdfCommandResult buildSumatraPdfCommand(const Anchor &anchor,
-                                               const QString &fallbackFilePath,
-                                               const ApplicationLaunchSettings &settings);
-SumatraPdfCommandResult buildSumatraPdfCommand(const Anchor &anchor,
-                                               const QString &fallbackFilePath,
-                                               const QString &executablePath);
+                                               const QString &fallbackFilePath);
 
 } // namespace Pinloom

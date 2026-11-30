@@ -111,7 +111,7 @@ public:
     bool supportsContext(const ForegroundAppWindowContext &) const override {
         return true;
     }
-    bool supportsAnchor(const Anchor &) const override { return true; }
+    bool supportsAnchor(const Anchor &, const QString &) const override { return true; }
     PdfViewerCaptureResult captureRectangle(
         const PdfViewerCaptureRequest &) override {
         return {};
@@ -376,9 +376,6 @@ void PdfViewerAdapterTest::opensAndVerifiesPageWithoutBlockingCaller()
 {
     InMemoryLibraryRepository repository;
     SumatraPdfViewerAdapterOptions options;
-    options.executablePathProvider = []() {
-        return QStringLiteral("C:/Tools/SumatraPDF.exe");
-    };
     QList<SumatraPdfCommand> launches;
     options.launchHandler = [&launches](const SumatraPdfCommand &command,
                                         QString *) {
@@ -413,9 +410,6 @@ void PdfViewerAdapterTest::newerOpenSupersedesOlderRequest()
 {
     InMemoryLibraryRepository repository;
     SumatraPdfViewerAdapterOptions options;
-    options.executablePathProvider = []() {
-        return QStringLiteral("C:/Tools/SumatraPDF.exe");
-    };
     options.launchHandler = [](const SumatraPdfCommand &, QString *) {
         return true;
     };
@@ -450,9 +444,6 @@ void PdfViewerAdapterTest::hungNavigationTimesOutWithoutBlockingGui()
 {
     InMemoryLibraryRepository repository;
     SumatraPdfViewerAdapterOptions options;
-    options.executablePathProvider = []() {
-        return QStringLiteral("C:/Tools/SumatraPDF.exe");
-    };
     options.launchHandler = [](const SumatraPdfCommand &, QString *) {
         return true;
     };

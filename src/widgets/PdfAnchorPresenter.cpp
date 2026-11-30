@@ -9,7 +9,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPointer>
-#include <QProcess>
 #include <QSharedPointer>
 #include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
@@ -69,7 +68,6 @@ SumatraPdfCommand previewCommandFor(const SumatraPdfCommand &source,
     command.filePath = previewFilePath;
     command.page = source.page;
     command.arguments = {
-        QStringLiteral("-reuse-instance"),
         QStringLiteral("-page"),
         QString::number(command.page),
         command.filePath,
@@ -124,10 +122,6 @@ public:
         PdfAnchorPresentationStartResult start;
         if (request.sourceCommand.filePath.trimmed().isEmpty()) {
             start.error = QStringLiteral("PDF anchor source file is missing");
-            return start;
-        }
-        if (request.sourceCommand.executablePath.trimmed().isEmpty()) {
-            start.error = QStringLiteral("SumatraPDF executable is not configured/found");
             return start;
         }
         if (request.sourceCommand.page <= 0
@@ -234,8 +228,7 @@ public:
         QString launchError;
         const bool launched = options.launchHandler
             ? options.launchHandler(command, &launchError)
-            : (QFileInfo(command.executablePath).isFile()
-               && QProcess::startDetached(command.executablePath, command.arguments));
+            : startPairedPdfReader(command.arguments, options.readerProfileDirectory, &launchError);
         if (!launched) {
             finishFailure(id,
                           launchError.trimmed().isEmpty()
@@ -296,7 +289,7 @@ public:
         watcher->setFuture(QtConcurrent::run([provider, command]() {
             return provider
                 ? provider(140)
-                : requestConfiguredPdfReaderState(command.executablePath, command.filePath, command.page, 140);
+                : requestPairedPdfReaderState(command.executablePath, command.filePath, command.page, 140);
         }));
     }
 

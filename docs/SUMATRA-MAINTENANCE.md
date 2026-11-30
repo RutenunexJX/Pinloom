@@ -1,6 +1,6 @@
 # Paired SumatraPDF maintenance
 
-Pinloom 0.4.24 ships the SumatraPDF 3.6.1 `pinloom.2` reader with the
+Pinloom 0.4.25 ships the SumatraPDF 3.6.1 `pinloom.2` reader with the
 `deskgrid.pinloom/v1` integration. `integrations/sumatra/source.json` records
 the upstream and customized base revisions, base patch, final executable hash
 and complete source archive hash. The original PDF preview runtime uses the
@@ -48,7 +48,7 @@ or silently leaving a recoverable request behind. Integration-owned messages and
 buttons are English; Windows file/folder pickers retain the operating system language.
 With no reader-specific library setting the CLI resolves Pinloom's configured
 default. Automatic CLI discovery never changes the library setting.
-Pinloom automatically uses the bundled reader for native PDF anchors, including when an older external-reader path remains in Settings. Legacy locator behavior and explicit legacy-reader settings remain supported.
+All PDF anchors open in the bundled reader. Pinloom ignores reader paths saved by older versions. Page, search and rectangle locators keep their original positioning data.
 Keep the entire paired package together when moving it to another computer. Pinloom library/PDF paths still need to exist on that computer.
 
 Native text locators use `sumatrapdf.text` v3 with a source signature, ordered

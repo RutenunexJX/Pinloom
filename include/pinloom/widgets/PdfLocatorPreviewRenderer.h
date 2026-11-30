@@ -37,7 +37,7 @@ struct PdfLocatorPreviewRenderResult {
     bool success() const;
 };
 
-QString resolvePdfLocatorPreviewRendererPath(const QString &sumatraPdfExecutablePath = {});
+QString resolvePdfLocatorPreviewRendererPath();
 
 QString pdfLocatorPreviewCacheFilePath(
     const Resource &resource,

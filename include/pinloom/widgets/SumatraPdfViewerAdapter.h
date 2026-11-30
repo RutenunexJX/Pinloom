@@ -1,6 +1,5 @@
 #pragma once
 
-#include "pinloom/core/ApplicationLaunchSettings.h"
 #include "pinloom/core/PdfAnnotatedCopy.h"
 #include "pinloom/core/SumatraPdfDdeClient.h"
 #include "pinloom/core/SumatraPdfForegroundCapture.h"
@@ -16,8 +15,6 @@
 namespace Pinloom {
 
 struct SumatraPdfViewerAdapterOptions {
-    ApplicationLaunchSettings applicationLaunchSettings;
-    std::function<QString()> executablePathProvider;
     std::function<ForegroundAppWindowContext()> foregroundContextProvider;
     std::function<SumatraPdfViewState(const ForegroundAppWindowContext &)>
         viewStateProvider;
@@ -61,7 +58,7 @@ public:
 
     QString adapterId() const override;
     bool supportsContext(const ForegroundAppWindowContext &context) const override;
-    bool supportsAnchor(const Anchor &anchor) const override;
+    bool supportsAnchor(const Anchor &anchor, const QString &fallbackFilePath = {}) const override;
     PdfViewerCaptureResult captureRectangle(
         const PdfViewerCaptureRequest &request) override;
     PdfViewerOpenStartResult open(

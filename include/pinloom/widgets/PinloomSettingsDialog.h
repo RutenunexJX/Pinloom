@@ -9,7 +9,6 @@
 class QCheckBox;
 class QLabel;
 class QLineEdit;
-class QSettings;
 class QSpinBox;
 
 namespace Pinloom {
@@ -26,8 +25,6 @@ private:
     QStringList commaSeparatedValues(const QString &text) const;
     QString commaSeparatedText(const QStringList &values) const;
 
-    QLabel *sumatraPdfStatusLabel_ = nullptr;
-    QLineEdit *sumatraPdfPathEdit_ = nullptr;
     QLineEdit *dataDirectoryEdit_ = nullptr;
     QLabel *dataDirectoryStatusLabel_ = nullptr;
     QSpinBox *clipMaxTemporaryClipsSpin_ = nullptr;

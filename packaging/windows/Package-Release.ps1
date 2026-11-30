@@ -261,12 +261,12 @@ $packageReadme = @(
     "Choose Pinloom as your default PDF app in Windows. See docs/FILE-OPEN.md.",
     "For PDF capture, open reader/SumatraPDF.exe and use its Capture toolbar button.",
     "The reader finds ../pinloom_cli.exe automatically. Keep the paired package together.",
-    "Native PDF anchors automatically reopen in this bundled reader.",
+    "All PDF anchors open in this bundled reader.",
     "Reader updates are distributed only with Pinloom; see docs/SUMATRA-MAINTENANCE.md.",
     "Licensing: see LICENSE, NOTICE, THIRD-PARTY-NOTICES.md and licenses/.",
     "Pinloom is a resident application; Shift+Space opens its command window.",
     "Only the Ela UI is supported; leave PINLOOM_UI_STYLE unset or set it to ela.",
-    "Configure the data directory and SumatraPDF path",
+    "Configure the data directory",
     "from Pinloom Settings. User databases are not stored in this release folder."
 )
 $packageReadme | Set-Content -LiteralPath (Join-Path $packageDirectory "README.txt") -Encoding UTF8

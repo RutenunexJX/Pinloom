@@ -20,6 +20,11 @@
 
 namespace Pinloom {
 namespace {
+QString missingReaderMessage(const QString &executable)
+{
+    return QStringLiteral("The paired reader is missing: %1\nRestore the complete Pinloom package.").arg(executable);
+}
+
 QString canonicalPath(const QString &path)
 {
     const QFileInfo info(path);
@@ -107,44 +112,50 @@ QString validateNativePdfFiles(const QStringList &files)
     return {};
 }
 
+bool startPairedPdfReader(const QStringList &arguments, const QString &profileDirectory, QString *error)
+{
+    const QString executable = pairedSumatraPdfExecutablePath();
+    if (!QFileInfo(executable).isFile()) {
+        if (error) *error = missingReaderMessage(executable);
+        return false;
+    }
+    QStringList readerArguments;
+    if (!profileDirectory.isEmpty()) {
+        if (!QDir().mkpath(profileDirectory)) {
+            if (error) *error = QStringLiteral("Cannot create the reader profile directory: %1").arg(profileDirectory);
+            return false;
+        }
+        readerArguments = {QStringLiteral("-appdata"), QDir::toNativeSeparators(profileDirectory)};
+    }
+    // The reader reuses windows by executable and profile. -reuse-instance bypasses both checks.
+    readerArguments.append(arguments);
+    if (QProcess::startDetached(executable, readerArguments, QFileInfo(executable).absolutePath())) return true;
+    if (error) *error = QStringLiteral("Cannot start the paired reader: %1").arg(executable);
+    return false;
+}
+
 NativePdfReaderResult openNativePdfFiles(const QStringList &files, const QString &libraryDirectory, bool explicitLibrary)
 {
     const QString validation = validateNativePdfFiles(files);
     if (!validation.isEmpty()) return {false, validation};
     const QString executable = pairedSumatraPdfExecutablePath();
     if (!QFileInfo(executable).isFile())
-        return {false, QStringLiteral("The paired reader is missing: %1\nRestore the complete Pinloom package.").arg(executable)};
+        return {false, missingReaderMessage(executable)};
     if (libraryDirectory.isEmpty()) return {false, QStringLiteral("Cannot resolve the Pinloom library directory.")};
 #ifdef Q_OS_WIN
     const QString profile = nativePdfReaderProfilePath(libraryDirectory);
     if (!QDir().mkpath(profile)) return {false, QStringLiteral("Cannot create the reader profile directory: %1").arg(profile)};
     const QString connectionError = initializeReaderConnection(profile, executable, libraryDirectory, explicitLibrary);
     if (!connectionError.isEmpty()) return {false, connectionError};
-    const QByteArray probe = QJsonDocument(QJsonObject{{"protocol", "pinloom-reader/v1"},
-        {"method", "capabilities"}}).toJson(QJsonDocument::Compact);
     for (const auto &file : files) {
-        // Absolute paths cannot be interpreted as reader switches. Let Sumatra reuse its
-        // executable + profile instance; -reuse-instance would target unrelated readers.
-        if (!QProcess::startDetached(executable,
-                {"-appdata", QDir::toNativeSeparators(profile), QDir::toNativeSeparators(QFileInfo(file).absoluteFilePath())},
-                QFileInfo(executable).absolutePath()))
-            return {false, QStringLiteral("Cannot start the paired reader: %1").arg(executable)};
-        const QByteArray request = QJsonDocument(QJsonObject{{"protocol", "pinloom-reader/v1"},
-            {"method", "page-state"}, {"file", QDir::toNativeSeparators(file)}}).toJson(QJsonDocument::Compact);
+        QString launchError;
+        if (!startPairedPdfReader({QDir::toNativeSeparators(QFileInfo(file).absoluteFilePath())}, profile, &launchError))
+            return {false, launchError};
         QElapsedTimer timer;
         timer.start();
         bool displayed = false;
         while (timer.elapsed() < 15000 && !displayed) {
-            ReaderWindows readers{canonicalPath(executable), {}};
-            EnumWindows(collectReader, reinterpret_cast<LPARAM>(&readers));
-            for (HWND reader : readers.windows) {
-                DWORD_PTR answer = 0;
-                if (!IsWindowVisible(reader) || !send(reader, probe, &answer, 300) || answer != 0x504c0001) continue;
-                if (send(reader, request, &answer, 500) && answer >= 1 && answer <= 1000000) {
-                    displayed = true;
-                    break;
-                }
-            }
+            displayed = requestPairedPdfReaderState(executable, file, 0, 500).success();
             // Sumatra's successful existing-instance forwarder can exit with 1.
             // Only the reader's acknowledgement establishes that the file opened.
             if (!displayed) QThread::msleep(50);
@@ -159,7 +170,7 @@ NativePdfReaderResult openNativePdfFiles(const QStringList &files, const QString
 #endif
 }
 
-SumatraPdfDdeFileState requestConfiguredPdfReaderState(
+SumatraPdfDdeFileState requestPairedPdfReaderState(
     const QString &executable, const QString &file, int expectedPage,
     int timeoutMilliseconds)
 {
@@ -171,38 +182,37 @@ SumatraPdfDdeFileState requestConfiguredPdfReaderState(
     ).toJson(QJsonDocument::Compact);
     ReaderWindows readers{canonicalPath(executable), {}};
     EnumWindows(collectReader, reinterpret_cast<LPARAM>(&readers));
-    bool supported = false;
     SumatraPdfDdeFileState state;
     state.error = QStringLiteral("The paired reader has not displayed the requested PDF");
     for (HWND reader : readers.windows) {
         DWORD_PTR answer = 0;
-        if (!send(reader, probe, &answer, qBound(1, timeoutMilliseconds, 1000))
+        if (!IsWindowVisible(reader) || !send(reader, probe, &answer, qBound(1, timeoutMilliseconds, 1000))
             || answer != 0x504c0001) continue;
-        supported = true;
         if (!send(reader, request, &answer, qBound(1, timeoutMilliseconds, 1000))
             || answer < 1 || answer > 1000000) continue;
         state.path = file;
         state.page = int(answer);
         state.error.clear();
-        if (state.page == expectedPage) return state;
+        if (expectedPage <= 0 || state.page == expectedPage) return state;
     }
-    if (supported) return state;
+    return state;
 #else
     Q_UNUSED(executable)
     Q_UNUSED(file)
     Q_UNUSED(expectedPage)
+    Q_UNUSED(timeoutMilliseconds)
+    SumatraPdfDdeFileState state;
+    state.error = QStringLiteral("PDF reader verification requires Windows.");
+    return state;
 #endif
-    return requestSumatraPdfDdeFileState(timeoutMilliseconds);
 }
 
 NativePdfReaderResult openNativePdfReader(
-    const QString &configuredExecutable, const QString &profileDirectory,
+    const QString &profileDirectory,
     const QString &file, const QJsonObject &locator,
     const std::shared_ptr<std::atomic_bool> &canceled)
 {
-    // Native locators require the paired protocol, even when a legacy external reader is configured.
-    const QString bundled = pairedSumatraPdfExecutablePath();
-    const QString executable = QFileInfo(bundled).isFile() ? bundled : configuredExecutable;
+    const QString executable = pairedSumatraPdfExecutablePath();
     const QFileInfo source(file);
     const auto document = locator["document"].toObject();
     if (!source.isFile() || !source.isReadable())
@@ -211,7 +221,7 @@ NativePdfReaderResult openNativePdfReader(
         || source.lastModified().toMSecsSinceEpoch() != document["modifiedMilliseconds"].toString().toLongLong())
         return {false, QStringLiteral("The original PDF changed; capture the selection again")};
     if (!QFileInfo(executable).isFile())
-        return {false, QStringLiteral("Select the paired SumatraPDF in Pinloom Settings")};
+        return {false, missingReaderMessage(executable)};
 #ifdef Q_OS_WIN
     const bool textAnchor = locator["type"] == "sumatrapdf.text";
     const auto probe = QJsonDocument(QJsonObject{{"protocol", "pinloom-reader/v1"},
@@ -250,11 +260,10 @@ NativePdfReaderResult openNativePdfReader(
         }
         if (!rejection.isEmpty()) return {false, rejection};
         if (!launched && readers.windows.isEmpty()) {
-            if (profileDirectory.isEmpty() || !QDir().mkpath(profileDirectory))
-                return {false, QStringLiteral("Cannot create the reader profile directory")};
             if (canceled->load()) return {};
-            if (!QProcess::startDetached(executable, {"-appdata", profileDirectory, "-new-window", file}))
-                return {false, QStringLiteral("Cannot start the paired SumatraPDF")};
+            QString launchError;
+            if (!startPairedPdfReader({QStringLiteral("-new-window"), source.absoluteFilePath()}, profileDirectory, &launchError))
+                return {false, launchError};
             launched = true;
         }
         QThread::msleep(75);

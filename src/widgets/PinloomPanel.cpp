@@ -698,8 +698,6 @@ PinloomPanel::PinloomPanel(ILibraryRepository &repository, PinloomPanelOptions o
     pdfViewerAdapter_ = options_.pdfViewerAdapter;
     if (!pdfViewerAdapter_) {
         SumatraPdfViewerAdapterOptions adapterOptions;
-        adapterOptions.applicationLaunchSettings =
-            options_.applicationLaunchSettings;
         adapterOptions.presentationCacheDirectory =
             options_.pdfPresentationCacheDirectory;
         ownedPdfViewerAdapter_ =
@@ -1904,7 +1902,7 @@ bool PinloomPanel::activateOpenTarget(const PinloomOpenTarget &target)
 
     if (target.anchor.has_value()
         && pdfViewerAdapter_
-        && pdfViewerAdapter_->supportsAnchor(target.anchor.value())) {
+        && pdfViewerAdapter_->supportsAnchor(target.anchor.value(), target.location)) {
         return activatePdfTarget(target);
     }
 

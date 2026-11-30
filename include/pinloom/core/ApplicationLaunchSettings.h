@@ -5,7 +5,6 @@
 namespace Pinloom {
 
 struct ApplicationLaunchSettings {
-    QString sumatraPdfExecutablePath;
     QString powerShellExecutablePath;
 };
 
