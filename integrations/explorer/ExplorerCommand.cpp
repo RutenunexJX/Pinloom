@@ -182,11 +182,11 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID)
     if (reason == DLL_PROCESS_ATTACH) module = instance;
     return TRUE;
 }
-extern "C" __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow()
+STDAPI DllCanUnloadNow(void)
 {
     return InterlockedCompareExchange(&objects, 0, 0) == 0 ? S_OK : S_FALSE;
 }
-extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void **out)
+STDAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void **out)
 {
     if (!out) return E_POINTER;
     *out = nullptr;

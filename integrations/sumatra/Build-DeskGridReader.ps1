@@ -14,17 +14,18 @@ if (!(Test-Path -LiteralPath $source)) {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $source)
 }
-$hooks = Join-Path $PSScriptRoot 'deskgrid\reader-hooks.patch'
 # Keep Git from finding the enclosing Pinloom checkout when patching the isolated source.
 $previousCeiling = $env:GIT_CEILING_DIRECTORIES
 try {
     $env:GIT_CEILING_DIRECTORIES = $build
-    & git -C $source apply --no-index --reverse --check --whitespace=nowarn $hooks 2>$null
-    if ($LASTEXITCODE -ne 0) {
-        & git -C $source apply --no-index --check --whitespace=nowarn $hooks
-        if ($LASTEXITCODE -ne 0) { throw 'The source does not match the paired Pinloom reader.' }
-        & git -C $source apply --no-index --whitespace=nowarn $hooks
-        if ($LASTEXITCODE -ne 0) { throw 'Could not apply the DeskGrid reader integration.' }
+    foreach ($name in @('deskgrid\reader-hooks.patch', 'reader-profile.patch')) {
+        $patch = Join-Path $PSScriptRoot $name
+        & git -C $source apply --no-index --reverse --check --whitespace=nowarn $patch 2>$null
+        if ($LASTEXITCODE -eq 0) { continue }
+        & git -C $source apply --no-index --check --whitespace=nowarn $patch
+        if ($LASTEXITCODE -ne 0) { throw "The paired reader source does not match $name." }
+        & git -C $source apply --no-index --whitespace=nowarn $patch
+        if ($LASTEXITCODE -ne 0) { throw "Could not apply reader integration $name." }
     }
 } finally {
     $env:GIT_CEILING_DIRECTORIES = $previousCeiling

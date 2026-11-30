@@ -4,13 +4,18 @@
 #include "pinloom/widgets/SumatraPdfViewerAdapter.h"
 
 #include <QCryptographicHash>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QScopeGuard>
+#include <QSemaphore>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
+#include <mutex>
 
 using namespace Pinloom;
 
@@ -80,6 +85,33 @@ PdfAnchorPresentationRequest presentationRequest(const QString &source,
     return request;
 }
 
+struct BlockedGeneration {
+    QSemaphore started, release, finished;
+    std::mutex mutex;
+    QStringList generated;
+
+    PdfAnnotatedCopyResult generate(const PdfAnnotatedCopyRequest &request)
+    {
+        {
+            std::lock_guard lock(mutex);
+            generated.append(request.anchorId);
+        }
+        if (request.anchorId == "blocking") {
+            started.release();
+            release.acquire();
+        }
+        auto result = preparePdfAnnotatedCopy(request);
+        finished.release();
+        return result;
+    }
+
+    QStringList requests()
+    {
+        std::lock_guard lock(mutex);
+        return generated;
+    }
+};
+
 class FailingPresenter final : public PdfAnchorPresenter {
 public:
     using PdfAnchorPresenter::PdfAnchorPresenter;
@@ -119,6 +151,10 @@ private slots:
     void timeoutReleasesHungVerification();
     void newerRequestSupersedesOldResultWithoutLaunchingIt();
     void cancellationClosesPendingPresentationWithoutLaunching();
+    void queuedGenerationStops_data();
+    void queuedGenerationStops();
+    void rapidReplacementRunsOnlyLatestWhileGlobalPoolIsOccupied();
+    void replacementFromCompletionKeepsNewestRequest();
     void isolatesSequentialAnchorsAndCacheKeys();
     void openServiceOffersExplicitOriginalPdfFallback();
 };
@@ -283,6 +319,146 @@ void PdfAnchorPresenterTest::cancellationClosesPendingPresentationWithoutLaunchi
     QCOMPARE(presenter.activeRequestCount(), 0);
     QTest::qWait(100);
     QVERIFY(launches.isEmpty());
+}
+
+void PdfAnchorPresenterTest::queuedGenerationStops_data()
+{
+    QTest::addColumn<QString>("action");
+    for (const char *action : {"cancel", "replace", "destroy", "timeout"})
+        QTest::newRow(action) << QString::fromLatin1(action);
+}
+
+void PdfAnchorPresenterTest::queuedGenerationStops()
+{
+    QFETCH(QString, action);
+    QTemporaryDir directory;
+    const QString source = directory.filePath("queue.pdf");
+    QVERIFY(writePdf(source));
+    const auto gate = std::make_shared<BlockedGeneration>();
+    const auto unblock = qScopeGuard([&] { gate->release.release(); });
+
+    int launches = 0;
+    QList<PdfAnchorPresentationResult> results;
+    SumatraAnnotatedCopyPresenterOptions options;
+    options.generationTimeoutMilliseconds = 1000;
+    options.generateCopy = [gate](const PdfAnnotatedCopyRequest &request) { return gate->generate(request); };
+    options.launchHandler = [&](const SumatraPdfCommand &, QString *) { ++launches; return true; };
+    auto presenter = std::make_unique<SumatraAnnotatedCopyPresenter>(options);
+    PdfAnchorPresentationCallbacks callbacks;
+    callbacks.completed = [&](const PdfAnchorPresentationResult &result) { results.append(result); };
+    auto request = presentationRequest(source, directory.filePath("cache"), "stale", QRectF(10, 20, 80, 40));
+    auto blocking = request;
+    blocking.anchor.id = "blocking";
+    QVERIFY(presenter->present(blocking, {}).accepted());
+    QTRY_VERIFY_WITH_TIMEOUT(gate->started.available() == 1, 3000);
+    QVERIFY(presenter->present(request, callbacks).accepted());
+    if (action == "replace") {
+        request.anchor.id = "current";
+        QVERIFY(presenter->present(request, callbacks).accepted());
+    } else if (action == "destroy") {
+        presenter.reset();
+    } else if (action == "timeout") {
+        QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 2500);
+        QVERIFY(results.first().error.contains("timed out"));
+    } else {
+        presenter->cancelPending();
+    }
+    gate->release.release();
+    QVERIFY(gate->finished.tryAcquire(1, 3000));
+    QCoreApplication::processEvents();
+    if (action == "replace") {
+        QTRY_COMPARE_WITH_TIMEOUT(results.size(), 2, 3000);
+        QCOMPARE(launches, 1);
+        QVERIFY(results.first().superseded);
+        QVERIFY(results.last().success());
+        QCOMPARE(QDir(request.cacheDirectory).entryList(QDir::Files | QDir::Hidden),
+                 QStringList{QFileInfo(results.last().previewFilePath).fileName()});
+        QCOMPARE(gate->requests(), QStringList({"blocking", "current"}));
+    } else {
+        QCOMPARE(launches, 0);
+        QCOMPARE(results.size(), action == "destroy" ? 0 : 1);
+        QVERIFY(QDir(request.cacheDirectory).entryList(QDir::Files | QDir::Hidden).isEmpty());
+        QCOMPARE(gate->requests(), QStringList{"blocking"});
+    }
+}
+
+void PdfAnchorPresenterTest::rapidReplacementRunsOnlyLatestWhileGlobalPoolIsOccupied()
+{
+    QTemporaryDir directory;
+    const QString source = directory.filePath("burst.pdf");
+    QVERIFY(writePdf(source));
+    auto *global = QThreadPool::globalInstance();
+    QVERIFY(global->waitForDone(4000));
+    const int originalLimit = global->maxThreadCount();
+    global->setMaxThreadCount(1);
+    QSemaphore occupied, releaseGlobal;
+    global->start([&] { occupied.release(); releaseGlobal.acquire(); });
+    const auto restore = qScopeGuard([&] {
+        releaseGlobal.release();
+        global->waitForDone();
+        global->setMaxThreadCount(originalLimit);
+    });
+    QVERIFY(occupied.tryAcquire(1, 3000));
+
+    const auto gate = std::make_shared<BlockedGeneration>();
+    const auto unblock = qScopeGuard([&] { gate->release.release(); });
+    int superseded = 0, launches = 0;
+    PdfAnchorPresentationResult last;
+    SumatraAnnotatedCopyPresenterOptions options;
+    options.generateCopy = [gate](const PdfAnnotatedCopyRequest &request) { return gate->generate(request); };
+    options.launchHandler = [&](const SumatraPdfCommand &, QString *) { ++launches; return true; };
+    SumatraAnnotatedCopyPresenter presenter(options);
+    PdfAnchorPresentationCallbacks callbacks;
+    callbacks.completed = [&](const PdfAnchorPresentationResult &result) {
+        if (result.superseded) ++superseded;
+        else last = result;
+    };
+    auto request = presentationRequest(source, directory.filePath("cache"), "blocking", QRectF(10, 20, 80, 40));
+    QVERIFY(presenter.present(request, callbacks).accepted());
+    QTRY_VERIFY_WITH_TIMEOUT(gate->started.available() == 1, 3000);
+    for (int i = 1; i <= 128; ++i) {
+        request.anchor.id = QString::number(i);
+        QVERIFY(presenter.present(request, callbacks).accepted());
+        QCoreApplication::processEvents();
+    }
+    QCOMPARE(superseded, 128);
+    QCOMPARE(gate->requests(), QStringList{"blocking"});
+    gate->release.release();
+    QTRY_VERIFY_WITH_TIMEOUT(last.success(), 3000);
+    QCOMPARE(gate->requests(), QStringList({"blocking", "128"}));
+    QCOMPARE(launches, 1);
+    QCOMPARE(QDir(request.cacheDirectory).entryList(QDir::Files | QDir::Hidden),
+             QStringList{QFileInfo(last.previewFilePath).fileName()});
+}
+
+void PdfAnchorPresenterTest::replacementFromCompletionKeepsNewestRequest()
+{
+    QTemporaryDir directory;
+    const QString source = directory.filePath("reenter.pdf");
+    QVERIFY(writePdf(source));
+    int launches = 0;
+    SumatraAnnotatedCopyPresenterOptions options;
+    options.launchHandler = [&](const SumatraPdfCommand &, QString *) { ++launches; return true; };
+    SumatraAnnotatedCopyPresenter presenter(options);
+    auto request = presentationRequest(source, directory.filePath("cache"), "first", QRectF(10, 20, 80, 40));
+    PdfAnchorPresentationResult newest;
+    PdfAnchorPresentationCallbacks first, second, third;
+    third.completed = [&](const PdfAnchorPresentationResult &result) { newest = result; };
+    first.completed = [&](const PdfAnchorPresentationResult &result) {
+        QVERIFY(result.superseded);
+        auto last = request;
+        last.anchor.id = "third";
+        QVERIFY(presenter.present(last, third).accepted());
+    };
+    bool secondSuperseded = false;
+    second.completed = [&](const PdfAnchorPresentationResult &result) { secondSuperseded = result.superseded; };
+    QVERIFY(presenter.present(request, first).accepted());
+    request.anchor.id = "second";
+    QVERIFY(presenter.present(request, second).accepted());
+    QTRY_VERIFY_WITH_TIMEOUT(newest.success(), 3000);
+    QVERIFY(secondSuperseded);
+    QCOMPARE(launches, 1);
+    QCOMPARE(presenter.activeRequestCount(), 0);
 }
 
 void PdfAnchorPresenterTest::isolatesSequentialAnchorsAndCacheKeys()

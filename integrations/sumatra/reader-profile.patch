@@ -1,0 +1,28 @@
+--- a/src/PinloomCapture.cpp
++++ b/src/PinloomCapture.cpp
+@@ -10,6 +10,7 @@
+ #include "wingui/UIModels.h"
+ #include "Settings.h"
+ #include "AppTools.h"
++#include "Flags.h"
+ #include "DocController.h"
+ #include "EngineBase.h"
+ #include "Annotation.h"
+@@ -766,7 +767,16 @@
+     if (!data->lpData || data->cbData<2 || data->cbData>1024*1024) return true;
+     std::string payload((const char*)data->lpData,data->cbData);
+     Fields fields;
+-    if (!json::Parse(payload.c_str(),&fields) || fields.get("/protocol")!="pinloom-reader/v1") return true;
++    if (!json::Parse(payload.c_str(), &fields)) return true;
++    const auto protocol = fields.get("/protocol");
++    if (protocol == "pinloom-reader/v2") {
++        const auto profile = fields.get("/profile");
++        const bool matches = profile.empty() ? gCli && !gCli->appdataDir
++                                              : path::IsSame(GetAppDataDirTemp(), profile.c_str());
++        if (!matches) return true;
++    } else if (protocol != "pinloom-reader/v1") {
++        return true;
++    }
+     if (fields.get("/method")=="capabilities") { *result=kBridgeVersion; return true; }
+     if (fields.get("/method")=="text-capabilities") { *result=kTextBridgeVersion; return true; }
+     if (fields.get("/method")=="page-state") {

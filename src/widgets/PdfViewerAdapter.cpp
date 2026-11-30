@@ -550,7 +550,8 @@ public:
             const auto command = current->command;
             handleState(id, options.navigationStateProvider
                 ? options.navigationStateProvider(140)
-                : requestPairedPdfReaderState(command.executablePath, command.filePath, command.page, 140));
+                : requestPairedPdfReaderState(command.executablePath, options.nativeReaderProfileDirectory,
+                                              command.filePath, command.page, 140));
             return;
         }
         auto *watcher = new QFutureWatcher<SumatraPdfDdeFileState>(q);
@@ -566,10 +567,11 @@ public:
         });
         const auto provider = options.navigationStateProvider;
         const auto command = current->command;
-        watcher->setFuture(QtConcurrent::run([provider, command]() {
+        const auto profile = options.nativeReaderProfileDirectory;
+        watcher->setFuture(QtConcurrent::run([provider, command, profile]() {
             return provider
                 ? provider(140)
-                : requestPairedPdfReaderState(command.executablePath, command.filePath, command.page, 140);
+                : requestPairedPdfReaderState(command.executablePath, profile, command.filePath, command.page, 140);
         }));
     }
 

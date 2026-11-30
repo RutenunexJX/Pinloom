@@ -62,6 +62,7 @@ struct SumatraAnnotatedCopyPresenterOptions {
     int verificationTimeoutMilliseconds = 4200;
     int verificationPollMilliseconds = 180;
     int generationTimeoutMilliseconds = 15000;
+    std::function<PdfAnnotatedCopyResult(const PdfAnnotatedCopyRequest &)> generateCopy;
 };
 
 class SumatraAnnotatedCopyPresenter final : public PdfAnchorPresenter {

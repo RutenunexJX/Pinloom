@@ -7,7 +7,8 @@
   "customVersion": "3.6.1-pinloom.2",
   "branch": "codex/pinloom-native-capture",
   "protocol": "pinloom-reader/v1",
-  "pairedPinloomVersion": "0.4.25",
+  "profileProtocol": "pinloom-reader/v2",
+  "pairedPinloomVersion": "0.4.26",
   "patchSha256": "dc5baff6886da51b315418e8d28b3bd29cff168f982c49f73d17488ad9cae36c",
   "updatePolicy": "paired-pinloom-package-only",
   "toolchain": {
@@ -19,8 +20,8 @@
   "sourceRevisionRole": "customized-base-commit",
   "deskGridSession": {
     "contract": "deskgrid.pinloom/v1",
-    "executableSha256": "1f6385384ed3dac0a262e7315eb5bcd1c6af2ddc897bf43d39edd3acf6847ee2",
-    "sourceArchiveSha256": "7f2688f220b1d4e2e00e58c7604282b66972e2230e62e5a485b509ce418d47f7"
+    "executableSha256": "c7a341ab2164ae37362657b93f260526a21150ced4a06123fef742de69d08d06",
+    "sourceArchiveSha256": "914d256ca78b3c1daacd21225682d8c451f14874d8f6c4167ac20cafe645b2a9"
   },
   "captureFeatures": [
     "rectangle",

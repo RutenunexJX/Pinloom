@@ -7,8 +7,10 @@
 #include <QImage>
 #include <QProcess>
 #include <QRegularExpression>
+#include <QSaveFile>
 #include <QTemporaryDir>
 #include <QTest>
+#include <future>
 #include <optional>
 
 using namespace Pinloom;
@@ -249,6 +251,7 @@ private slots:
     void predictorDimensionsAndRealAnnotatedCopies_data();
     void predictorDimensionsAndRealAnnotatedCopies();
     void atomicGenerationFailureLeavesNoPartialPdf();
+    void cancellationWhileWritingPreservesPublishedCopies();
     void rendersExpectedPageSpaceRectsWithSumatraTool();
 };
 
@@ -505,6 +508,42 @@ void PdfAnnotatedCopyTest::atomicGenerationFailureLeavesNoPartialPdf()
         {QStringLiteral("*.pinloom-preview.pdf"), QStringLiteral("*.tmp")},
         QDir::Files);
     QVERIFY(partials.isEmpty());
+}
+
+void PdfAnnotatedCopyTest::cancellationWhileWritingPreservesPublishedCopies()
+{
+    QTemporaryDir directory;
+    const QString source = directory.filePath("large.pdf");
+    const QByteArray pdf = fixturePdf({FixturePage{}});
+    const int tail = pdf.lastIndexOf("startxref");
+    QVERIFY(tail > 0);
+    QFile file(source);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write(pdf.left(tail)), tail);
+    QVERIFY(file.seek(tail + 128 * 1024 * 1024));
+    QCOMPARE(file.write(pdf.mid(tail)), pdf.size() - tail);
+    file.close();
+
+    auto request = requestFor(source, directory.filePath("cache"), 1, QRectF(10, 20, 80, 40));
+    request.cancellation = std::make_shared<PdfAnnotatedCopyCancellation>();
+    auto worker = std::async(std::launch::async, [&] { return preparePdfAnnotatedCopy(request); });
+    while (!QDir(request.cacheDirectory).exists()
+           && worker.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {}
+    QVERIFY(QDir(request.cacheDirectory).exists());
+    request.cancellation->cancel();
+    const auto result = worker.get();
+    QVERIFY2(!result.success() && result.error.contains("canceled"), qPrintable(result.error));
+    QVERIFY(QDir(request.cacheDirectory).entryList(QDir::Files | QDir::Hidden).isEmpty());
+
+    const QString existing = directory.filePath("valid.pdf");
+    QVERIFY(writeFile(existing, pdf));
+    {
+        QSaveFile replacement(existing);
+        QVERIFY(replacement.open(QIODevice::WriteOnly));
+        QVERIFY(replacement.write("stale") > 0);
+        QVERIFY(!request.cancellation->commitIfActive(replacement));
+    }
+    QCOMPARE(fileBytes(existing), pdf);
 }
 
 void PdfAnnotatedCopyTest::rendersExpectedPageSpaceRectsWithSumatraTool()

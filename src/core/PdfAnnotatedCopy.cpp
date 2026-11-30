@@ -23,6 +23,13 @@ namespace {
 constexpr char kPresentationVersion[] = "sumatra-annotated-copy-v1";
 constexpr qsizetype kMaximumDecodedPdfStreamBytes = 256 * 1024 * 1024;
 
+bool stopIfCanceled(const PdfAnnotatedCopyCancellation *cancellation, QString *error)
+{
+    if (!cancellation || !cancellation->isCanceled()) return false;
+    if (error) *error = QStringLiteral("Pinloom Preview generation canceled");
+    return true;
+}
+
 enum class PdfValueKind {
     Invalid,
     Null,
@@ -522,7 +529,8 @@ QByteArray dictionaryName(const PdfValue &dictionary, const QByteArray &key)
     return value && value->kind == PdfValueKind::Name ? value->scalar : QByteArray{};
 }
 
-bool inflatePdfBytes(const QByteArray &compressed, QByteArray *decoded, QString *error)
+bool inflatePdfBytes(const QByteArray &compressed, QByteArray *decoded, QString *error,
+                     const PdfAnnotatedCopyCancellation *cancellation)
 {
     z_stream stream{};
     if (inflateInit(&stream) != Z_OK) {
@@ -536,6 +544,10 @@ bool inflatePdfBytes(const QByteArray &compressed, QByteArray *decoded, QString 
     qsizetype inputOffset = 0;
     int result = Z_OK;
     while (result != Z_STREAM_END) {
+        if (stopIfCanceled(cancellation, error)) {
+            inflateEnd(&stream);
+            return false;
+        }
         if (stream.avail_in == 0 && inputOffset < compressed.size()) {
             const qsizetype available = std::min<qsizetype>(
                 compressed.size() - inputOffset,
@@ -591,7 +603,7 @@ int paethPredictor(int left, int above, int upperLeft)
 bool applyPdfPredictor(const QByteArray &input,
                        const PdfValue *decodeParameters,
                        QByteArray *output,
-                       QString *error)
+                       QString *error, const PdfAnnotatedCopyCancellation *cancellation)
 {
     if (!decodeParameters || decodeParameters->kind == PdfValueKind::Null) {
         *output = input;
@@ -644,6 +656,7 @@ bool applyPdfPredictor(const QByteArray &input,
         }
         QByteArray decoded = input;
         for (qsizetype row = 0; row < decoded.size(); row += rowBytes) {
+            if (stopIfCanceled(cancellation, error)) return false;
             for (int column = bytesPerPixel; column < rowBytes; ++column) {
                 const int current = static_cast<unsigned char>(decoded.at(row + column));
                 const int left = static_cast<unsigned char>(
@@ -665,6 +678,7 @@ bool applyPdfPredictor(const QByteArray &input,
     qsizetype inputOffset = 0;
     qsizetype outputOffset = 0;
     while (inputOffset < input.size()) {
+        if (stopIfCanceled(cancellation, error)) return false;
         const int filter = static_cast<unsigned char>(input.at(inputOffset++));
         if (filter < 0 || filter > 4) {
             if (error) *error = QStringLiteral("Invalid PNG predictor filter in PDF stream");
@@ -693,7 +707,8 @@ bool applyPdfPredictor(const QByteArray &input,
     return true;
 }
 
-bool decodePdfStream(const PdfObject &object, QByteArray *decoded, QString *error)
+bool decodePdfStream(const PdfObject &object, QByteArray *decoded, QString *error,
+                     const PdfAnnotatedCopyCancellation *cancellation)
 {
     const PdfValue *filterValue = dictionaryValue(object.value, "Filter");
     if (!filterValue) {
@@ -729,7 +744,7 @@ bool decodePdfStream(const PdfObject &object, QByteArray *decoded, QString *erro
             return false;
         }
         QByteArray inflated;
-        if (!inflatePdfBytes(current, &inflated, error)) {
+        if (!inflatePdfBytes(current, &inflated, error, cancellation)) {
             return false;
         }
         const PdfValue *parametersForFilter = decodeParameters;
@@ -739,7 +754,7 @@ bool decodePdfStream(const PdfObject &object, QByteArray *decoded, QString *erro
                 : nullptr;
         }
         QByteArray predicted;
-        if (!applyPdfPredictor(inflated, parametersForFilter, &predicted, error)) {
+        if (!applyPdfPredictor(inflated, parametersForFilter, &predicted, error, cancellation)) {
             return false;
         }
         current = predicted;
@@ -834,7 +849,7 @@ quint64 unsignedBigEndian(const QByteArray &bytes, qsizetype offset, int width)
 bool parseClassicXref(const QByteArray &data,
                       qint64 offset,
                       XrefSection *section,
-                      QString *error)
+                      QString *error, const PdfAnnotatedCopyCancellation *cancellation)
 {
     PdfLexer lexer(data, static_cast<qsizetype>(offset));
     if (lexer.readToken() != "xref") {
@@ -864,6 +879,7 @@ bool parseClassicXref(const QByteArray &data,
             return false;
         }
         for (qint64 index = 0; index < count; ++index) {
+            if (stopIfCanceled(cancellation, error)) return false;
             qint64 entryOffset = -1;
             qint64 generation = -1;
             const QByteArray offsetToken = lexer.readToken();
@@ -892,7 +908,7 @@ bool parseClassicXref(const QByteArray &data,
 bool parseXrefStream(const QByteArray &data,
                      qint64 offset,
                      XrefSection *section,
-                     QString *error)
+                     QString *error, const PdfAnnotatedCopyCancellation *cancellation)
 {
     PdfObject object;
     if (!parseIndirectObjectAt(data, offset, &object, error)
@@ -952,7 +968,7 @@ bool parseXrefStream(const QByteArray &data,
     }
 
     QByteArray decoded;
-    if (!decodePdfStream(object, &decoded, error)) {
+    if (!decodePdfStream(object, &decoded, error, cancellation)) {
         return false;
     }
     qsizetype cursor = 0;
@@ -966,6 +982,7 @@ bool parseXrefStream(const QByteArray &data,
             return false;
         }
         for (qint64 index = 0; index < count; ++index) {
+            if (stopIfCanceled(cancellation, error)) return false;
             const quint64 field0 = widths[0] == 0
                 ? 1
                 : unsignedBigEndian(decoded, cursor, widths[0]);
@@ -1084,6 +1101,9 @@ QByteArray serializePdfValue(const PdfValue &value, QString *error, int depth = 
 
 class PdfDocument {
 public:
+    explicit PdfDocument(const PdfAnnotatedCopyCancellation *cancellation = nullptr)
+        : cancellation_(cancellation) {}
+
     ~PdfDocument()
     {
         data_.clear();
@@ -1108,7 +1128,15 @@ public:
                 reinterpret_cast<const char *>(mapped_),
                 static_cast<qsizetype>(source_.size()));
         } else {
-            data_ = source_.readAll();
+            while (!source_.atEnd()) {
+                if (stopIfCanceled(cancellation_, error)) return false;
+                const QByteArray chunk = source_.read(1024 * 1024);
+                if (chunk.isEmpty()) {
+                    if (error) *error = QStringLiteral("Unable to read source PDF: %1").arg(source_.errorString());
+                    return false;
+                }
+                data_.append(chunk);
+            }
         }
         if (!data_.startsWith("%PDF-")) {
             if (error) *error = QStringLiteral("Source file is not a PDF document");
@@ -1173,6 +1201,7 @@ public:
 
     bool loadObject(int objectNumber, PdfObject *object, QString *error)
     {
+        if (stopIfCanceled(cancellation_, error)) return false;
         const auto cached = objectCache_.constFind(objectNumber);
         if (cached != objectCache_.cend()) {
             *object = cached.value();
@@ -1272,9 +1301,9 @@ private:
         qsizetype cursor = static_cast<qsizetype>(offset);
         while (cursor < data_.size() && isPdfWhitespace(data_.at(cursor))) ++cursor;
         if (data_.mid(cursor, 4) == "xref") {
-            return parseClassicXref(data_, cursor, section, error);
+            return parseClassicXref(data_, cursor, section, error, cancellation_);
         }
-        return parseXrefStream(data_, cursor, section, error);
+        return parseXrefStream(data_, cursor, section, error, cancellation_);
     }
 
     void mergeTrailer(const PdfValue &trailer)
@@ -1353,7 +1382,7 @@ private:
             return false;
         }
         QByteArray decoded;
-        if (!decodePdfStream(objectStream, &decoded, error)
+        if (!decodePdfStream(objectStream, &decoded, error, cancellation_)
             || first > decoded.size()) {
             if (error && error->isEmpty()) *error = QStringLiteral("Invalid PDF object stream offset");
             return false;
@@ -1568,6 +1597,7 @@ private:
         return false;
     }
 
+    const PdfAnnotatedCopyCancellation *cancellation_;
     QFile source_;
     uchar *mapped_ = nullptr;
     QByteArray data_;
@@ -1772,7 +1802,9 @@ bool appendIncrementalAnnotation(const PdfAnnotatedCopyRequest &request,
                                  PdfAnnotatedCopyResult *result)
 {
     QString error;
-    PdfDocument document;
+    const auto *cancellation = request.cancellation.get();
+    if (stopIfCanceled(cancellation, &result->error)) return false;
+    PdfDocument document(cancellation);
     if (!document.open(request.sourceFilePath, &error)) {
         result->error = error;
         return false;
@@ -1882,6 +1914,7 @@ bool appendIncrementalAnnotation(const PdfAnnotatedCopyRequest &request,
     });
 
     const QFileInfo outputInfo(outputPath);
+    if (stopIfCanceled(cancellation, &result->error)) return false;
     if (!QDir().mkpath(outputInfo.absolutePath())) {
         result->error = QStringLiteral("Unable to create Pinloom Preview cache directory");
         return false;
@@ -1906,6 +1939,7 @@ bool appendIncrementalAnnotation(const PdfAnnotatedCopyRequest &request,
     }
     QByteArray buffer(1024 * 1024, '\0');
     while (true) {
+        if (stopIfCanceled(cancellation, &result->error)) return false;
         const qint64 read = source.read(buffer.data(), buffer.size());
         if (read < 0) {
             output.cancelWriting();
@@ -2030,14 +2064,16 @@ bool appendIncrementalAnnotation(const PdfAnnotatedCopyRequest &request,
         return false;
     }
 
-    const PdfSourceFingerprint afterWrite = fingerprintPdfSource(request.sourceFilePath);
+    const PdfSourceFingerprint afterWrite = fingerprintPdfSource(request.sourceFilePath, cancellation);
+    if (stopIfCanceled(cancellation, &result->error)) return false;
     if (!sameFingerprint(fingerprint, afterWrite)) {
         output.cancelWriting();
         result->error = QStringLiteral(
             "Source PDF changed while Pinloom Preview was being generated");
         return false;
     }
-    if (!output.commit()) {
+    if (!(request.cancellation ? request.cancellation->commitIfActive(output) : output.commit())) {
+        if (stopIfCanceled(cancellation, &result->error)) return false;
         result->error = QStringLiteral("Unable to atomically publish Pinloom Preview PDF: %1")
                             .arg(output.errorString());
         return false;
@@ -2048,6 +2084,23 @@ bool appendIncrementalAnnotation(const PdfAnnotatedCopyRequest &request,
 }
 
 } // namespace
+
+void PdfAnnotatedCopyCancellation::cancel()
+{
+    std::lock_guard lock(commitMutex_);
+    canceled_.store(true);
+}
+
+bool PdfAnnotatedCopyCancellation::isCanceled() const
+{
+    return canceled_.load();
+}
+
+bool PdfAnnotatedCopyCancellation::commitIfActive(QSaveFile &output)
+{
+    std::lock_guard lock(commitMutex_);
+    return !isCanceled() && output.commit();
+}
 
 bool PdfSourceFingerprint::success() const
 {
@@ -2112,9 +2165,11 @@ PdfPageGeometryResult inspectPdfPageGeometry(const QString &sourceFilePath,
     return result;
 }
 
-PdfSourceFingerprint fingerprintPdfSource(const QString &sourceFilePath)
+PdfSourceFingerprint fingerprintPdfSource(const QString &sourceFilePath,
+                                          const PdfAnnotatedCopyCancellation *cancellation)
 {
     PdfSourceFingerprint result;
+    if (stopIfCanceled(cancellation, &result.error)) return result;
     const QFileInfo fileInfo(sourceFilePath.trimmed());
     if (!fileInfo.exists() || !fileInfo.isFile()) {
         result.error = QStringLiteral("Source PDF does not exist: %1").arg(sourceFilePath);
@@ -2131,6 +2186,7 @@ PdfSourceFingerprint fingerprintPdfSource(const QString &sourceFilePath)
     QCryptographicHash hash(QCryptographicHash::Sha256);
     QByteArray buffer(1024 * 1024, '\0');
     while (true) {
+        if (stopIfCanceled(cancellation, &result.error)) return result;
         const qint64 read = file.read(buffer.data(), buffer.size());
         if (read < 0) {
             result.error = QStringLiteral("Unable to fingerprint source PDF: %1")
@@ -2191,6 +2247,7 @@ QString pdfAnchorPresentationCacheFilePath(const PdfAnnotatedCopyRequest &reques
 PdfAnnotatedCopyResult preparePdfAnnotatedCopy(const PdfAnnotatedCopyRequest &request)
 {
     PdfAnnotatedCopyResult result;
+    if (stopIfCanceled(request.cancellation.get(), &result.error)) return result;
     result.sourceFilePath = QFileInfo(request.sourceFilePath.trimmed()).absoluteFilePath();
     if (request.pageNumber <= 0) {
         result.error = QStringLiteral("PDF anchor page is missing");
@@ -2200,7 +2257,7 @@ PdfAnnotatedCopyResult preparePdfAnnotatedCopy(const PdfAnnotatedCopyRequest &re
         result.error = QStringLiteral("PDF anchor rectangle is missing");
         return result;
     }
-    result.sourceFingerprint = fingerprintPdfSource(result.sourceFilePath);
+    result.sourceFingerprint = fingerprintPdfSource(result.sourceFilePath, request.cancellation.get());
     if (!result.sourceFingerprint.success()) {
         result.error = result.sourceFingerprint.error;
         return result;
@@ -2214,6 +2271,7 @@ PdfAnnotatedCopyResult preparePdfAnnotatedCopy(const PdfAnnotatedCopyRequest &re
     if (cachedPreviewLooksComplete(result.outputFilePath,
                                    result.sourceFingerprint.size,
                                    result.cacheKey)) {
+        if (stopIfCanceled(request.cancellation.get(), &result.error)) return result;
         result.cacheHit = true;
         return result;
     }

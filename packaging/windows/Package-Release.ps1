@@ -44,6 +44,7 @@ $readerPin = Get-Content -Raw -LiteralPath (Join-Path $repositoryRoot 'integrati
 $readerMetadata = Get-Content -Raw -LiteralPath (Join-Path $ReaderDirectory 'reader-manifest.json') | ConvertFrom-Json
 if ($readerMetadata.sourceRevision -ne $readerPin.sourceRevision -or
     $readerMetadata.protocol -ne $readerPin.protocol -or
+    $readerMetadata.profileProtocol -ne $readerPin.profileProtocol -or
     $readerMetadata.pairedPinloomVersion -ne $PackageVersion -or
     $readerMetadata.upstreamVersion -ne $readerPin.upstreamVersion -or
     $readerMetadata.upstreamRevision -ne $readerPin.upstreamRevision -or
@@ -63,9 +64,9 @@ foreach ($entry in $readerMetadata.files.PSObject.Properties) {
 foreach ($name in @('SumatraPDF.exe', 'source/SumatraPDF-source.zip', 'source/pinloom-customization.patch', 'source/Compile-Reader.ps1', 'licenses/COPYING', 'licenses/mupdf/COPYING')) {
     if (-not $readerMetadata.files.PSObject.Properties[$name]) { throw "Missing managed reader payload: $name" }
 }
-foreach ($name in @('Build-DeskGridReader.ps1', 'deskgrid/PinloomDeskGrid.cpp', 'deskgrid/PinloomDeskGrid.h', 'deskgrid/reader-hooks.patch')) {
+foreach ($name in @('Build-DeskGridReader.ps1', 'reader-profile.patch', 'deskgrid/PinloomDeskGrid.cpp', 'deskgrid/PinloomDeskGrid.h', 'deskgrid/reader-hooks.patch')) {
     $sourceHash = (Get-FileHash -LiteralPath (Join-Path $repositoryRoot "integrations/sumatra/$name") -Algorithm SHA256).Hash
-    if ($readerMetadata.files."source/$name" -ne $sourceHash) { throw "Mismatched DeskGrid reader build input: $name" }
+    if ($readerMetadata.files."source/$name" -ne $sourceHash) { throw "Mismatched reader build input: $name" }
 }
 $actualReaderFiles = @(Get-ChildItem -LiteralPath $ReaderDirectory -File -Recurse)
 if ($actualReaderFiles.Count -ne @($readerMetadata.files.PSObject.Properties).Count + 1) { throw 'Unrecorded reader payload file.' }

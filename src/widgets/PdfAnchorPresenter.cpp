@@ -10,13 +10,20 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QSharedPointer>
+#include <QThreadPool>
 #include <QTimer>
 #include <QtConcurrent/QtConcurrentRun>
 #include <algorithm>
+#include <utility>
 
 namespace Pinloom {
 
 namespace {
+
+class AnnotatedCopyThreadPool final : public QThreadPool {
+public:
+    AnnotatedCopyThreadPool() { setMaxThreadCount(1); }
+};
 
 QString normalizedPdfPath(QString path)
 {
@@ -102,6 +109,8 @@ public:
         PdfAnchorPresentationRequest request;
         PdfAnchorPresentationCallbacks callbacks;
         PdfAnnotatedCopyResult copyResult;
+        std::shared_ptr<PdfAnnotatedCopyCancellation> cancellation =
+            std::make_shared<PdfAnnotatedCopyCancellation>();
         QElapsedTimer verificationTimer;
         QString lastDiagnostics;
         bool copyGenerationFinished = false;
@@ -130,7 +139,6 @@ public:
             return start;
         }
 
-        supersedePending();
         const quint64 id = ++lastRequestId;
         auto context = QSharedPointer<RequestContext>::create();
         context->id = id;
@@ -150,16 +158,35 @@ public:
                 id,
                 QStringLiteral("Pinloom Preview generation timed out"));
         });
-        QTimer::singleShot(0, q, [guard, id]() {
+        QTimer::singleShot(0, q, [guard, id] {
             if (!guard) return;
             const auto context = guard->d_->contexts.value(id);
-            if (!context || context->finished) return;
-            guard->d_->reportStatus(
-                context,
-                QStringLiteral("Preparing %1 — Pinloom Preview")
+            if (context && !context->copyGenerationFinished)
+                guard->d_->reportStatus(context, QStringLiteral("Preparing %1 — Pinloom Preview")
                     .arg(sourceDisplayName(context->request)));
         });
+        pendingGenerationId = id;
+        scheduleGeneration();
+        supersedePending(id);
+        return start;
+    }
 
+    void scheduleGeneration()
+    {
+        if (generationBusy || !pendingGenerationId) return;
+        generationBusy = true;
+        QTimer::singleShot(0, q, [this] { startPendingGeneration(); });
+    }
+
+    void startPendingGeneration()
+    {
+        const quint64 id = std::exchange(pendingGenerationId, 0);
+        const auto context = contexts.value(id);
+        if (!context) {
+            generationBusy = false;
+            return;
+        }
+        const auto &request = context->request;
         PdfAnnotatedCopyRequest copyRequest;
         copyRequest.sourceFilePath = request.sourceCommand.filePath;
         copyRequest.cacheDirectory = request.cacheDirectory;
@@ -168,7 +195,9 @@ public:
         copyRequest.pageNumber = request.sourceCommand.page;
         copyRequest.anchorRect = request.sourceCommand.highlightRect;
         copyRequest.coordinateSpace = coordinateSpaceForAnchor(request.anchor);
+        copyRequest.cancellation = context->cancellation;
 
+        const QPointer<SumatraAnnotatedCopyPresenter> guard(q);
         auto *watcher = new QFutureWatcher<PdfAnnotatedCopyResult>(q);
         QObject::connect(watcher,
                          &QFutureWatcher<PdfAnnotatedCopyResult>::finished,
@@ -177,18 +206,24 @@ public:
             const PdfAnnotatedCopyResult copyResult = watcher->result();
             watcher->deleteLater();
             if (!guard) return;
+            guard->d_->generationBusy = false;
+            guard->d_->scheduleGeneration();
             guard->d_->handleGeneratedCopy(id, copyResult);
         });
-        watcher->setFuture(QtConcurrent::run([copyRequest]() {
-            return preparePdfAnnotatedCopy(copyRequest);
+        static AnnotatedCopyThreadPool pool;
+        QThreadPool *workers = &pool;
+        watcher->setFuture(QtConcurrent::run(workers, [copyRequest, generate = options.generateCopy]() {
+            if (copyRequest.cancellation->isCanceled()) return PdfAnnotatedCopyResult{};
+            return generate ? generate(copyRequest) : preparePdfAnnotatedCopy(copyRequest);
         }));
-        return start;
     }
 
-    void supersedePending()
+    void supersedePending(quint64 keepId = 0)
     {
+        const QPointer<SumatraAnnotatedCopyPresenter> guard(q);
         const QList<quint64> ids = contexts.keys();
         for (quint64 id : ids) {
+            if (id == keepId) continue;
             const auto context = contexts.value(id);
             if (!context || context->finished) continue;
             PdfAnchorPresentationResult result;
@@ -196,6 +231,7 @@ public:
             result.sourceFilePath = context->request.sourceCommand.filePath;
             result.superseded = true;
             finish(context, result, false);
+            if (!guard) return;
         }
     }
 
@@ -204,7 +240,8 @@ public:
         const auto pending = contexts;
         contexts.clear();
         for (const auto &context : pending) {
-            if (context) context->finished = true;
+            context->cancellation->cancel();
+            context->finished = true;
         }
     }
 
@@ -286,10 +323,11 @@ public:
             if (!guard) return;
             guard->d_->handleVerificationState(id, command, state);
         });
-        watcher->setFuture(QtConcurrent::run([provider, command]() {
+        const auto profile = options.readerProfileDirectory;
+        watcher->setFuture(QtConcurrent::run([provider, command, profile]() {
             return provider
                 ? provider(140)
-                : requestPairedPdfReaderState(command.executablePath, command.filePath, command.page, 140);
+                : requestPairedPdfReaderState(command.executablePath, profile, command.filePath, command.page, 140);
         }));
     }
 
@@ -372,6 +410,8 @@ public:
     {
         if (!context || context->finished) return;
         context->finished = true;
+        if (!context->copyGenerationFinished) context->cancellation->cancel();
+        if (pendingGenerationId == context->id) pendingGenerationId = 0;
         contexts.remove(context->id);
         if (notify && context->callbacks.completed) {
             context->callbacks.completed(result);
@@ -391,6 +431,8 @@ public:
     SumatraAnnotatedCopyPresenter *q = nullptr;
     SumatraAnnotatedCopyPresenterOptions options;
     quint64 lastRequestId = 0;
+    quint64 pendingGenerationId = 0;
+    bool generationBusy = false;
     QHash<quint64, QSharedPointer<RequestContext>> contexts;
 };
 

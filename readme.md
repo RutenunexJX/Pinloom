@@ -1,7 +1,9 @@
 # Pinloom
 
-Pinloom 0.4.25 opens existing PDF anchors in its bundled reader. Page, search,
-rectangle, text selection and whole-file anchors work without a reader path in Settings.
+Pinloom 0.4.26 opens PDF anchors in the bundled reader profile for the selected
+library. Page, search, rectangle, text selection and whole-file anchors work
+without a reader path in Settings. Switching legacy rectangle anchors cancels
+obsolete previews and queues only the latest selection.
 The library uses SQLite schema 17. In Windows 11, right-click a file or
 folder and choose **Pinloom 标记…** to edit its tags and aliases after registering
 the Explorer menu. Anchor Library now opens with search, Trash and refresh in

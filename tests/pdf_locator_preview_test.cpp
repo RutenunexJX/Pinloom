@@ -168,6 +168,7 @@ private slots:
     void hostRejectsChangedAnchorAndBoundsQueue();
     void pairedRuntimeGeometryAndFreshness();
     void pairedReaderLegacyNavigation();
+    void pairedReaderIsolatesProfileState();
 };
 
 static void connectPreview(QLocalSocket &socket, const QString &server, int page)
@@ -429,7 +430,7 @@ void PdfLocatorPreviewTest::pairedReaderLegacyNavigation()
         return started;
     };
     options.navigationStateProvider = [&](int timeout) {
-        return requestPairedPdfReaderState(reader, launched.filePath, launched.page, timeout);
+        return requestPairedPdfReaderState(reader, profile, launched.filePath, launched.page, timeout);
     };
     InMemoryLibraryRepository repository;
     SumatraPdfViewerAdapter adapter(repository, options);
@@ -461,12 +462,47 @@ void PdfLocatorPreviewTest::pairedReaderLegacyNavigation()
             QVERIFY2(start.accepted(), qPrintable(start.error));
             QTRY_VERIFY_WITH_TIMEOUT(completed.has_value(), 15000);
             QVERIFY2(completed->succeeded(), qPrintable(completed->message + " " + completed->diagnostics));
-            const auto state = requestPairedPdfReaderState(reader, launched.filePath, launched.page, 500);
+            const auto state = requestPairedPdfReaderState(reader, profile, launched.filePath, launched.page, 500);
             QVERIFY2(state.success(), qPrintable(state.error));
             QCOMPARE(state.page, locator["page"].toInt());
             qInfo() << "REAL_READER_LEGACY" << key << state.page << expected << completed->message;
         }
     }
+}
+
+void PdfLocatorPreviewTest::pairedReaderIsolatesProfileState()
+{
+    const QString runtime = qEnvironmentVariable("PINLOOM_REAL_READER_RUNTIME");
+    const QString fixture = qEnvironmentVariable("PINLOOM_GEOMETRY_FIXTURE");
+    if (runtime.isEmpty() || fixture.isEmpty()) QSKIP("Set the paired reader and geometry fixture for native window tests");
+    QTemporaryDir directory;
+    const QString reader = directory.filePath("SumatraPDF.exe");
+    const QString pdf = directory.filePath("shared.pdf");
+    QVERIFY(QFile::copy(runtime, reader));
+    QVERIFY(QFile::copy(QDir(fixture).filePath("geometry.pdf"), pdf));
+    const QString a = directory.filePath("library A/reader-profile");
+    const QString b = directory.filePath("library B/reader-profile");
+    QVERIFY(QDir().mkpath(a) && QDir().mkpath(b));
+    QProcess first, second;
+    const auto closeReaders = qScopeGuard([&] {
+        for (auto *child : {&first, &second}) {
+            if (child->state() == QProcess::NotRunning) continue;
+            child->terminate();
+            if (!child->waitForFinished(2000)) { child->kill(); child->waitForFinished(2000); }
+        }
+    });
+    auto page = [&](const QString &profile) {
+        return requestPairedPdfReaderState(reader, profile, pdf, 0, 300).page;
+    };
+    first.start(reader, {"-appdata", a, "-page", "1", pdf});
+    QVERIFY(first.waitForStarted());
+    QTRY_COMPARE_WITH_TIMEOUT(page(a), 1, 10000);
+    QVERIFY(page(b) <= 0);
+    QVERIFY(page({}) <= 0);
+    second.start(reader, {"-appdata", b, "-page", "2", pdf});
+    QVERIFY(second.waitForStarted());
+    QTRY_COMPARE_WITH_TIMEOUT(page(b), 2, 10000);
+    QCOMPARE(page(a), 1);
 }
 
 void PdfLocatorPreviewTest::duplicateRequestReusesRenderAndExpands()

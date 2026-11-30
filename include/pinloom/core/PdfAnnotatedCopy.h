@@ -3,6 +3,13 @@
 #include <QByteArray>
 #include <QRectF>
 #include <QString>
+#include <atomic>
+#include <memory>
+#include <mutex>
+
+QT_BEGIN_NAMESPACE
+class QSaveFile;
+QT_END_NAMESPACE
 
 namespace Pinloom {
 
@@ -37,6 +44,17 @@ struct PdfPageGeometryResult {
     bool success() const;
 };
 
+class PdfAnnotatedCopyCancellation {
+public:
+    void cancel();
+    bool isCanceled() const;
+    bool commitIfActive(QSaveFile &output);
+
+private:
+    std::atomic_bool canceled_{false};
+    std::mutex commitMutex_;
+};
+
 struct PdfAnnotatedCopyRequest {
     QString sourceFilePath;
     QString cacheDirectory;
@@ -45,6 +63,7 @@ struct PdfAnnotatedCopyRequest {
     int pageNumber = -1;
     QRectF anchorRect;
     PdfAnchorCoordinateSpace coordinateSpace = PdfAnchorCoordinateSpace::PageTopLeft;
+    std::shared_ptr<PdfAnnotatedCopyCancellation> cancellation;
 };
 
 struct PdfAnnotatedCopyResult {
@@ -63,7 +82,8 @@ struct PdfAnnotatedCopyResult {
 QString defaultPdfAnchorPresentationCacheDirectory();
 PdfPageGeometryResult inspectPdfPageGeometry(const QString &sourceFilePath,
                                              int pageNumber);
-PdfSourceFingerprint fingerprintPdfSource(const QString &sourceFilePath);
+PdfSourceFingerprint fingerprintPdfSource(const QString &sourceFilePath,
+                                          const PdfAnnotatedCopyCancellation *cancellation = nullptr);
 QByteArray pdfAnchorPresentationCacheKey(const PdfAnnotatedCopyRequest &request,
                                          const PdfSourceFingerprint &fingerprint);
 QString pdfAnchorPresentationCacheFilePath(const PdfAnnotatedCopyRequest &request,
