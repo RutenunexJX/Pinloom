@@ -43,6 +43,7 @@ public:
     std::optional<Resource> findResource(const QString &id) const override;
     QList<SearchResult> search(const SearchQuery &query) const override;
     QList<Resource> allResources(QString *error = nullptr) const override;
+    QList<Resource> allResourcesWithUsage(QHash<QString, ResourceUsage> &usage, QString *error = nullptr) const override;
     std::optional<bool> containsAnchorId(const QString &id) const override;
     QHash<QString, QHash<QString, AnchorUsage>> allAnchorUsage() const;
     QList<SearchResult> search(const SearchQuery &query, SqliteSearchReadCounts *readCounts) const;
@@ -87,10 +88,13 @@ private:
     bool beginTransaction();
     bool commitTransaction();
     void rollbackTransaction();
+    bool writeResource(const Resource &resource, bool searchRowsCleared);
+    bool clearSearchRows(const QStringList &resourceIds);
     bool deleteResourcePermanently(const QString &resourceId);
     bool clearResourceTables();
     void notifyChange(LibraryChangeKind kind, const QStringList &resourceIds = {});
-    QList<Resource> readResources(bool includeContent, bool includeDeleted = true) const;
+    QList<Resource> readResources(bool includeContent, bool includeDeleted = true,
+                                  QHash<QString, ResourceUsage> *usage = nullptr) const;
     std::optional<Resource> findResource(const QString &id, SqliteSearchReadCounts *readCounts) const;
     std::optional<ResourceUsage> readResourceUsage(const QString &resourceId,
                                                   SqliteSearchReadCounts *readCounts) const;

@@ -184,9 +184,6 @@ const ClipTrayPresenter *ClipResidentRuntime::trayPresenter() const
 void ClipResidentRuntime::configure(ClipTrayBackend *trayBackend)
 {
     insertionService_.setOptions(options_.insertionOptions);
-    insertionService_.setSuppressClipboardCaptureCallback([this]() {
-        captureService_.suppressNextChange();
-    });
     const QPointer<ClipInsertionService> insertion = &insertionService_;
     captureService_.setChangeSuppressionPredicate([insertion]() {
         return insertion && insertion->ownsCurrentClipboardWrite();

@@ -140,6 +140,7 @@ private:
     void setLastStatus(ClipInsertionStatus status);
     void setLastError(const QString &error);
     void suppressNextClipboardCapture();
+    ClipboardTextWriteResult writeClipboardText(const QString &text, quint64 expectedRevision);
     bool restoreClipboardIfUnchanged(quint64 generation);
 
     struct PendingClipboardRestore {
@@ -161,6 +162,7 @@ private:
     QString lastError_;
     quint64 clipboardWriteGeneration_ = 0;
     std::optional<PendingClipboardRestore> pendingClipboardRestore_;
+    bool clipboardWriteInProgress_ = false;
     std::optional<quint64> lastOwnClipboardRevision_;
 };
 

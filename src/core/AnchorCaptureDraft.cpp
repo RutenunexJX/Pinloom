@@ -229,6 +229,12 @@ AnchorCaptureCommitResult AnchorCaptureCommitService::commit(
             {"id", requestUuid.toString(QUuid::WithoutBraces)}, {"requestHash", requestHash}});
     }
 
+    // The content hash is derived locally. Keep the original capture request receipt replayable.
+    if (!draft.pdfContentSha256.isEmpty()) {
+        auto document = locator.value(QStringLiteral("document")).toObject();
+        document.insert(QStringLiteral("sha256"), QString::fromLatin1(draft.pdfContentSha256.toHex()));
+        locator.insert(QStringLiteral("document"), document);
+    }
     const QDateTime now = QDateTime::currentDateTimeUtc();
     Resource resource;
     resource.id = newIdentity(QStringLiteral("captured-anchor"));
@@ -255,7 +261,7 @@ AnchorCaptureCommitResult AnchorCaptureCommitService::commit(
     anchor.targetFile = draft.targetFile.trimmed();
     anchor.targetUri = draft.targetUri.trimmed();
     anchor.locatorType = draft.locatorType.trimmed().toLower();
-    anchor.locatorJson = stableId.isEmpty() ? draft.locatorJson.trimmed()
+    anchor.locatorJson = stableId.isEmpty() && draft.pdfContentSha256.isEmpty() ? draft.locatorJson.trimmed()
         : QString::fromUtf8(QJsonDocument(locator).toJson(QJsonDocument::Compact));
     anchor.aliases = cleanedValues(draft.aliases, false);
     anchor.tags = cleanedValues(draft.tags, true);

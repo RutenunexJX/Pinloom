@@ -5,6 +5,7 @@
 #include "pinloom/core/ResourceUsage.h"
 #include "pinloom/core/Search.h"
 
+#include <QHash>
 #include <QList>
 #include <QStringList>
 #include <QtGlobal>
@@ -60,6 +61,7 @@ public:
     virtual QList<SearchResult> search(const SearchQuery &query) const = 0;
     // Complete records including indexed content and trash, ordered by resource ID.
     virtual QList<Resource> allResources(QString *error = nullptr) const;
+    virtual QList<Resource> allResourcesWithUsage(QHash<QString, ResourceUsage> &usage, QString *error = nullptr) const;
     virtual std::optional<bool> containsAnchorId(const QString &id) const;
     // Unranked projections include deleted entries. Anchor order within each
     // resource is preserved; callers load full objects only after matching.

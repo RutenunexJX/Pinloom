@@ -3,6 +3,7 @@
 #include "pinloom/core/LibraryRepository.h"
 #include "pinloom/core/ManualPdfAnchorCreation.h"
 
+#include <QByteArray>
 #include <QString>
 #include <QStringList>
 
@@ -25,6 +26,7 @@ struct AnchorCaptureDraft {
     QString mutationKind;
     QString mutationLabel;
     QString mutationPayloadJson;
+    QByteArray pdfContentSha256;
 
     bool isValid(QString *error = nullptr) const;
 };

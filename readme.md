@@ -1,6 +1,12 @@
 # Pinloom
 
-Pinloom 0.4.27 speeds up Anchor Library, Saved Clip search and save, library
+Pinloom 0.4.28 speeds up opening and filtering large Anchor Libraries, selecting
+named anchors, and importing batches. Clipboard history records the next external
+copy after a failed insertion write. PDF anchors can be relinked to a verified
+identical copy with a different modification time. Bulk tag edits report database
+read failures and preserve the existing tags.
+
+Pinloom 0.4.27 sped up Anchor Library, Saved Clip search and save, library
 exports, and repeated navigation in the bundled PDF reader. PDF search anchors
 locate text on its current page and update the reader’s Find box. Opening a
 marked folder uses Explorer. Saved Clip applies tag filters before the result
@@ -469,10 +475,9 @@ manifest are written beside the portable directory.
 The generated `qt.conf` confines Qt plugin lookup to the deployed runtime.
 
 The packaging output is a staging artifact, not the installed release.
-The formal package on this machine is `D:\PinloomRoot\AppPackage\AppSuite\Apps\Pinloom`.
-Back up that exact directory before replacing it, preserve its runtime license
-notices, and update only Pinloom's component/version and checksum entries in the
-suite metadata. Other application/runtime directories and user data stay intact.
+AppSuite distributes the versioned Pinloom ZIP and `AppSuite-Delivery.zip` from
+`D:\PinloomRoot\AppPackage\AppSuite` on RXJX. The verified AppSuite installer
+deploys Pinloom to `F:\appsuite_local\install\Apps\Pinloom` on both machines.
 
 Run `pinloom_app.exe --package-check` to validate the deployed Qt/UI runtime
 and an in-memory SQLite connection. This check exits without opening user

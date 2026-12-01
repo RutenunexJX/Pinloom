@@ -3,6 +3,8 @@
 
 #include "pinloom/clip/PersistentClipService.h"
 #include <QClipboard>
+#include <QProcess>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QScopeGuard>
 #include <string>
@@ -27,6 +29,7 @@ private slots:
     void restoresBurstAndHonorsOtherWriter();
     void checksRevisionInsideNativeLock();
     void suppressesCaptureOfOwnNativeWrites();
+    void capturesAnotherProcessCopyAfterLockedWrite();
 };
 
 void ClipboardPlatformTest::pastesEditedSqliteBodyIntoNativeEdit()
@@ -141,7 +144,6 @@ void ClipboardPlatformTest::suppressesCaptureOfOwnNativeWrites()
     ClipboardCaptureService capture(repository);
     QVERIFY(capture.start());
     ClipInsertionService service(&clipboard, repository, []() { return true; });
-    service.setSuppressClipboardCaptureCallback([&]() { capture.suppressNextChange(); });
     capture.setChangeSuppressionPredicate([&]() { return service.ownsCurrentClipboardWrite(); });
     ClipInsertionOptions options;
     options.clipboardRestoreDelayMs = 40;
@@ -159,17 +161,93 @@ void ClipboardPlatformTest::suppressesCaptureOfOwnNativeWrites()
     QCOMPARE(repository.temporaryClips().first().text, QStringLiteral("user copied text"));
 }
 
+static QString userObjectName(HANDLE handle)
+{
+    wchar_t name[256]{};
+    DWORD bytes = 0;
+    return GetUserObjectInformationW(handle, UOI_NAME, name, sizeof(name), &bytes)
+        ? QString::fromWCharArray(name) : QString();
+}
+
+static int copyFromExternalEdit()
+{
+    if (!userObjectName(GetProcessWindowStation()).startsWith("PinloomClipboardTest-")
+        || userObjectName(GetThreadDesktop(GetCurrentThreadId())) != "PinloomClipboardTest") return 1;
+    HWND edit = CreateWindowExW(0, L"EDIT", L"copied from external edit", 0, 0, 0, 0, 0,
+                                HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
+    if (!edit || !OpenClipboard(edit)) return 2;
+    std::puts("locked");
+    std::fflush(stdout);
+    const int command = std::getchar();
+    CloseClipboard();
+    if (command != 'c') return 3;
+    SendMessageW(edit, EM_SETSEL, 0, -1);
+    SendMessageW(edit, WM_COPY, 0, 0);
+    std::puts("copied");
+    std::fflush(stdout);
+    std::getchar(); // Keep the clipboard owner alive until the parent checks its notifications.
+    DestroyWindow(edit);
+    return 0;
+}
+
+void ClipboardPlatformTest::capturesAnotherProcessCopyAfterLockedWrite()
+{
+    QtClipboardTextAccessor clipboard;
+    QVERIFY(clipboard.setText("original"));
+    QTest::qWait(30);
+    InMemoryClipRepository repository;
+    ClipboardCaptureService capture(repository);
+    QVERIFY(capture.start());
+    ClipInsertionService insertion(&clipboard, repository, [] { return true; });
+    capture.setChangeSuppressionPredicate([&] { return insertion.ownsCurrentClipboardWrite(); });
+    auto options = insertion.options();
+    options.restoreOriginalClipboardOnSuccess = false;
+    insertion.setOptions(options);
+    QSignalSpy captured(&capture, &ClipboardCaptureService::captured);
+
+    std::wstring desktop = (userObjectName(GetProcessWindowStation()) + "\\PinloomClipboardTest").toStdWString();
+    QProcess external;
+    external.setCreateProcessArgumentsModifier([&](QProcess::CreateProcessArguments *args) {
+        args->startupInfo->lpDesktop = desktop.data();
+    });
+    external.start(QCoreApplication::applicationFilePath(), {"--external-copy"});
+    QVERIFY(external.waitForStarted());
+    QTRY_VERIFY(external.canReadLine());
+    QCOMPARE(external.readLine().trimmed(), QByteArrayLiteral("locked"));
+    Clip clip;
+    clip.text = "owned insert";
+    const quint64 before = clipboard.revision();
+    QCOMPARE(insertion.insertClip(clip).status, ClipInsertionStatus::ClipboardWriteFailed);
+    QCOMPARE(clipboard.revision(), before);
+    QCOMPARE(captured.count(), 0);
+    QCOMPARE(external.write("c", 1), 1);
+    QTRY_VERIFY(external.canReadLine());
+    QCOMPARE(external.readLine().trimmed(), QByteArrayLiteral("copied"));
+    QTRY_COMPARE(captured.count(), 1);
+    QCOMPARE(repository.temporaryClips().constFirst().text, QStringLiteral("copied from external edit"));
+    QVERIFY(insertion.insertClip(clip).inserted());
+    QTest::qWait(80);
+    QCOMPARE(captured.count(), 1);
+    QCOMPARE(repository.temporaryClips().size(), 1);
+    capture.stop();
+    external.closeWriteChannel();
+    QVERIFY(external.waitForFinished());
+    QCOMPARE(external.exitCode(), 0);
+}
+
 int main(int argc, char **argv)
 {
     if (!qEnvironmentVariableIsSet("PINLOOM_TEST_ISOLATED_WINDOWS_CLIPBOARD")) {
         std::puts("SKIP: enable PINLOOM_TEST_ISOLATED_WINDOWS_CLIPBOARD under the shared GUI lock");
         return 77;
     }
+    if (argc == 2 && QByteArray(argv[1]) == "--external-copy") return copyFromExternalEdit();
     // Window stations have separate clipboards. Never read, write or snapshot WinSta0.
     // Refuse the test if isolation fails, before constructing QGuiApplication.
     HWINSTA originalStation = GetProcessWindowStation();
     HDESK originalDesktop = GetThreadDesktop(GetCurrentThreadId());
-    HWINSTA station = CreateWindowStationW(nullptr, 0, WINSTA_ALL_ACCESS, nullptr);
+    const std::wstring stationName = L"PinloomClipboardTest-" + std::to_wstring(GetCurrentProcessId());
+    HWINSTA station = CreateWindowStationW(stationName.c_str(), 0, WINSTA_ALL_ACCESS, nullptr);
     if (!station || !SetProcessWindowStation(station)) {
         std::fprintf(stderr, "Window station isolation failed: %lu\n", GetLastError());
         if (station) CloseWindowStation(station);

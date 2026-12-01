@@ -1,4 +1,5 @@
 #include "pinloom/application/NativePdfCapture.h"
+#include "pinloom/core/PdfAnnotatedCopy.h"
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -96,6 +97,11 @@ NativePdfCaptureDraftResult nativePdfCaptureDraft(const QJsonObject &p)
     request.adapterId = QStringLiteral("sumatra-pinloom/v1");
     for (const auto &tag : p["tags"].toArray()) request.tags.append(tag.toString());
     auto draft = anchorCaptureDraftFromPdfRequest(request);
+    const auto fingerprint = fingerprintPdfSource(request.file);
+    if (!fingerprint.success()) return rejected(fingerprint.error, "target_unavailable");
+    if (fingerprint.size != size || fingerprint.modifiedMilliseconds != modified)
+        return rejected(QStringLiteral("The PDF changed after selection; select the region again"), "target_changed");
+    draft.pdfContentSha256 = fingerprint.sha256;
     auto storedLocator = QJsonDocument::fromJson(draft.locatorJson.toUtf8()).object();
     if (textAnchor) {
         draft.locatorType = QStringLiteral("sumatrapdf.text");

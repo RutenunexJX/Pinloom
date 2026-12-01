@@ -4,6 +4,7 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QScopedValueRollback>
 #include <QTimer>
 #include <cstring>
 #include <utility>
@@ -338,8 +339,7 @@ ClipInsertionResult ClipInsertionService::insertClip(const Clip &clip)
             && pendingClipboardRestore_->revision == currentRevision
         ? pendingClipboardRestore_->originalText : currentClipboardText;
     suppressNextClipboardCapture();
-    const ClipboardTextWriteResult write = clipboard_
-        ? clipboard_->setTextIfUnchanged(clip.text, currentRevision) : ClipboardTextWriteResult{};
+    const ClipboardTextWriteResult write = writeClipboardText(clip.text, currentRevision);
     if (write.status != ClipboardTextWriteResult::Written) {
         return fail(ClipInsertionStatus::ClipboardWriteFailed,
                     clipId,
@@ -347,7 +347,6 @@ ClipInsertionResult ClipInsertionService::insertClip(const Clip &clip)
     }
 
     const quint64 clipboardWriteGeneration = ++clipboardWriteGeneration_;
-    lastOwnClipboardRevision_ = write.revision;
     pendingClipboardRestore_ = PendingClipboardRestore{
         originalClipboardText, write.revision, clipboardWriteGeneration};
 
@@ -399,8 +398,8 @@ ClipInsertionResult ClipInsertionService::insertClip(const Clip &clip)
 
 bool ClipInsertionService::ownsCurrentClipboardWrite() const
 {
-    return clipboard_ && lastOwnClipboardRevision_
-        && clipboard_->revision() == *lastOwnClipboardRevision_;
+    return clipboard_ && (clipboardWriteInProgress_
+        || (lastOwnClipboardRevision_ && clipboard_->revision() == *lastOwnClipboardRevision_));
 }
 
 QString ClipInsertionService::lastInsertedId() const
@@ -468,6 +467,16 @@ void ClipInsertionService::suppressNextClipboardCapture()
     }
 }
 
+ClipboardTextWriteResult ClipInsertionService::writeClipboardText(const QString &text, quint64 expectedRevision)
+{
+    if (!clipboard_) return {};
+    // Qt can notify inside the write. Queued Windows notifications use the completed revision.
+    QScopedValueRollback guard(clipboardWriteInProgress_, true);
+    const auto result = clipboard_->setTextIfUnchanged(text, expectedRevision);
+    if (result.status == ClipboardTextWriteResult::Written) lastOwnClipboardRevision_ = result.revision;
+    return result;
+}
+
 bool ClipInsertionService::restoreClipboardIfUnchanged(quint64 generation)
 {
     if (!pendingClipboardRestore_ || pendingClipboardRestore_->generation != generation) {
@@ -480,11 +489,8 @@ bool ClipInsertionService::restoreClipboardIfUnchanged(quint64 generation)
     }
     suppressNextClipboardCapture();
     if (!pendingClipboardRestore_ || pendingClipboardRestore_->generation != generation) return true;
-    const ClipboardTextWriteResult result = clipboard_
-        ? clipboard_->setTextIfUnchanged(pending.originalText, pending.revision)
-        : ClipboardTextWriteResult{ClipboardTextWriteResult::Changed};
+    const ClipboardTextWriteResult result = writeClipboardText(pending.originalText, pending.revision);
     if (result.status == ClipboardTextWriteResult::Failed) return false;
-    if (result.status == ClipboardTextWriteResult::Written) lastOwnClipboardRevision_ = result.revision;
     pendingClipboardRestore_.reset();
     return true;
 }

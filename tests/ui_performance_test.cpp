@@ -2,12 +2,14 @@
 #include "pinloom/widgets/ClipLibraryWindow.h"
 #include "pinloom/widgets/PinloomVisualTheme.h"
 #include <QApplication>
+#include <QComboBox>
 #include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QTableView>
 #include <QTest>
 #include <algorithm>
 
@@ -76,10 +78,44 @@ private slots:
         for (const auto &size : {QSize(1000, 700), QSize(1600, 900)}) {
             AnchorLibraryWindowOptions anchorOptions;
             anchorOptions.filesProvider = [&] { return files; };
+            QElapsedTimer timer;
+            timer.start();
             AnchorLibraryWindow anchors(anchorOptions);
+            const double constructMs = timer.nsecsElapsed() / 1e6;
             anchors.resize(size);
-            results.append(measure(anchors, QStringLiteral("anchors"), [&](const QString &q) { anchors.setFilterText(q); }));
+            auto anchorResult = measure(anchors, QStringLiteral("anchors"), [&](const QString &q) { anchors.setFilterText(q); });
             QCOMPARE(anchors.visibleFileCount(), 2000);
+            anchorResult.insert("constructMs", constructMs);
+            auto *tags = anchors.findChild<QComboBox *>("anchorLibraryTagFilterCombo");
+            auto *table = anchors.findChild<QTableView *>("anchorLibraryFileTable");
+            QVERIFY(tags && table);
+            const int filteredIndex = tags->findData(QStringLiteral("tag-7"));
+            QVERIFY(filteredIndex > 0);
+            QJsonArray navigation;
+            for (int i = 0; i < 5; ++i) {
+                const QString number = table->model()->index(anchors.visibleFileCount() - 1, 0).data().toString().section(' ', -1);
+                timer.restart();
+                QVERIFY(anchors.selectIdentity("resource-" + number, "anchor-" + number + "-1"));
+                const auto selectedNs = timer.nsecsElapsed();
+                timer.restart();
+                const auto state = anchors.commandViewState();
+                const auto inspectNs = timer.nsecsElapsed();
+                QCOMPARE(state["fileCount"].toInt(), 2000);
+                QCOMPARE(state["anchors"].toArray().size(), 2);
+                timer.restart();
+                tags->setCurrentIndex(filteredIndex);
+                const auto filteredNs = timer.nsecsElapsed();
+                QCOMPARE(anchors.visibleFileCount(), 100);
+                timer.restart();
+                tags->setCurrentIndex(0);
+                const auto clearedNs = timer.nsecsElapsed();
+                QCOMPARE(anchors.visibleFileCount(), 2000);
+                navigation.append(QJsonObject{{"selectLastMs", selectedNs / 1e6}, {"inspectMs", inspectNs / 1e6},
+                    {"applyTagMs", filteredNs / 1e6}, {"clearTagMs", clearedNs / 1e6}});
+                QCoreApplication::processEvents();
+            }
+            anchorResult.insert("navigation", navigation);
+            results.append(anchorResult);
             anchors.close();
             ClipLibraryWindowOptions clipOptions;
             clipOptions.clipsProvider = [&] { return clips; };

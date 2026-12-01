@@ -4,6 +4,7 @@
 #include "pinloom/core/AnchorLocator.h"
 #include "pinloom/core/AnchorTarget.h"
 #include "pinloom/core/ExcelCommand.h"
+#include "pinloom/core/PdfAnnotatedCopy.h"
 #include "pinloom/core/PowerPointCommand.h"
 #include "pinloom/core/SumatraPdfCommand.h"
 #include "pinloom/core/VisioCommand.h"
@@ -204,11 +205,62 @@ void mergeAnchorMetadata(Anchor &target, const Anchor &source)
     }
 }
 
-void updateResourceLocation(Resource &resource, const QString &path, const QDateTime &updatedAt)
+using PdfFingerprints = QHash<QString, PdfSourceFingerprint>;
+
+PdfSourceFingerprint cachedPdfFingerprint(const QString &path, PdfFingerprints &cache)
 {
-    resource.location = path;
-    resource.updatedAt = updatedAt;
-    for (Anchor &anchor : resource.anchors) {
+    auto it = cache.constFind(path);
+    if (it != cache.cend()) return it.value();
+    const auto fingerprint = fingerprintPdfSource(path);
+    cache.insert(path, fingerprint);
+    return fingerprint;
+}
+
+QString relinkPdfLocator(Anchor &anchor, const QString &oldLocation, const QString &path, PdfFingerprints &cache)
+{
+    const QString type = anchorLocatorType(anchor);
+    if (!type.startsWith(QLatin1String("pdf.")) && !type.startsWith(QLatin1String("sumatrapdf."))) return {};
+
+    QString parseError;
+    auto locator = anchorLocatorObject(anchor, &parseError);
+    if (!parseError.isEmpty()) return parseError;
+    auto document = locator.value(QStringLiteral("document")).toObject();
+    QString expected = document.value(QStringLiteral("sha256")).toString();
+    if (!document.contains(QStringLiteral("sha256"))) {
+        QString source = document.value(QStringLiteral("identity")).toString();
+        if (!QDir::isAbsolutePath(source)) source = resolveAnchorTarget(anchor, {}, oldLocation).value;
+        const auto original = cachedPdfFingerprint(source, cache);
+        if (!original.success()
+            || (document.contains("size") && document.value("size").toString() != QString::number(original.size))
+            || (document.contains("modifiedMilliseconds") && document.value("modifiedMilliseconds").toString() != QString::number(original.modifiedMilliseconds))) {
+            return QStringLiteral("Cannot verify the original PDF for \"%1\". Restore the original or recapture the anchor.").arg(anchor.name);
+        }
+        expected = QString::fromLatin1(original.sha256.toHex());
+    }
+    const auto replacement = cachedPdfFingerprint(path, cache);
+    if (!replacement.success()) return replacement.error;
+    const QString hash = QString::fromLatin1(replacement.sha256.toHex());
+    if (hash.compare(expected, Qt::CaseInsensitive) != 0)
+        return QStringLiteral("The replacement PDF has different content from the source of \"%1\".").arg(anchor.name);
+
+    document.insert(QStringLiteral("sha256"), hash);
+    document.insert(QStringLiteral("identity"), QFileInfo(path).canonicalFilePath());
+    if (document.contains("size") || document.contains("modifiedMilliseconds")) {
+        document.insert(QStringLiteral("size"), QString::number(replacement.size));
+        document.insert(QStringLiteral("modifiedMilliseconds"), QString::number(replacement.modifiedMilliseconds));
+    }
+    locator.insert(QStringLiteral("document"), document);
+    anchor.locatorJson = QString::fromUtf8(QJsonDocument(locator).toJson(QJsonDocument::Compact));
+    return {};
+}
+
+QString updateResourceLocation(Resource &resource, const QString &path, const QDateTime &updatedAt,
+                               PdfFingerprints &cache)
+{
+    auto anchors = resource.anchors;
+    for (Anchor &anchor : anchors) {
+        const QString error = relinkPdfLocator(anchor, resource.location, path, cache);
+        if (!error.isEmpty()) return error;
         anchor.targetFile = path;
         const QUrl targetUri(anchor.targetUri);
         if (targetUri.isLocalFile()) {
@@ -216,6 +268,10 @@ void updateResourceLocation(Resource &resource, const QString &path, const QDate
         }
         anchor.updatedAt = updatedAt;
     }
+    resource.anchors = std::move(anchors);
+    resource.location = path;
+    resource.updatedAt = updatedAt;
+    return {};
 }
 
 int sharedPathSuffixScore(const QString &originalPath, const QString &candidatePath)
@@ -762,8 +818,10 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::relinkResources(
 
     const QString path = normalizedPath(location);
     const QDateTime updatedAt = QDateTime::currentDateTimeUtc();
+    PdfFingerprints fingerprints;
     for (Resource &resource : batch->updates) {
-        updateResourceLocation(resource, path, updatedAt);
+        const QString error = updateResourceLocation(resource, path, updatedAt, fingerprints);
+        if (!error.isEmpty()) return failedResult(error);
     }
     return applyManagedMutation({batch->updates},
                                 {batch->originals},
@@ -800,10 +858,12 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::autoRelinkMissingRe
         }
     }
 
-    int affected = 0;
     int unresolved = 0;
+    QList<Resource> relinked, originals;
+    PdfFingerprints fingerprints;
+    QString firstError;
     const QDateTime updatedAt = QDateTime::currentDateTimeUtc();
-    for (Resource &resource : batch->updates) {
+    for (const Resource &resource : batch->originals) {
         if (resource.location.trimmed().isEmpty() || QFileInfo::exists(resource.location)
             || isRemoteLocation(resource.location)) {
             continue;
@@ -817,16 +877,28 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::autoRelinkMissingRe
             ++unresolved;
             continue;
         }
-        updateResourceLocation(resource, normalizedPath(replacement), updatedAt);
-        ++affected;
+        Resource updated = resource;
+        const QString error = updateResourceLocation(updated, normalizedPath(replacement), updatedAt, fingerprints);
+        if (!error.isEmpty()) {
+            if (firstError.isEmpty()) firstError = error;
+            ++unresolved;
+            continue;
+        }
+        originals.append(resource);
+        relinked.append(std::move(updated));
     }
 
+    const int affected = relinked.size();
     AnchorLibraryOperationResult result = applyManagedMutation(
-        {batch->updates},
-        {batch->originals},
+        {relinked},
+        {originals},
         affected,
         QStringLiteral("Relinked %1 missing file(s); %2 unresolved").arg(affected).arg(unresolved));
     result.unresolvedCount = unresolved;
+    if (!firstError.isEmpty()) {
+        result.success = result.success && affected > 0;
+        result.message += QLatin1Char('\n') + firstError;
+    }
     return result;
 }
 
@@ -951,7 +1023,9 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::renameTag(const QSt
     if (oldTag.isEmpty() || newTag.isEmpty()) {
         return failedResult(QStringLiteral("Old and new tag names are required"));
     }
-    QList<Resource> originals = repository_.allResources();
+    QString error;
+    const QList<Resource> originals = repository_.allResources(&error);
+    if (!error.isEmpty()) return failedResult(error);
     QList<Resource> updates = originals;
     int affected = 0;
     const QDateTime updatedAt = QDateTime::currentDateTimeUtc();
@@ -986,7 +1060,9 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::deleteTag(const QSt
     if (tag.isEmpty()) {
         return failedResult(QStringLiteral("Tag name is required"));
     }
-    QList<Resource> originals = repository_.allResources();
+    QString error;
+    const QList<Resource> originals = repository_.allResources(&error);
+    if (!error.isEmpty()) return failedResult(error);
     QList<Resource> updates = originals;
     int affected = 0;
     const QDateTime updatedAt = QDateTime::currentDateTimeUtc();

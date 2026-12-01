@@ -31,6 +31,8 @@ class SqliteRepositoryTest : public QObject {
 
 private slots:
     void initializesIdempotently();
+    void tagMutationReportsEnumerationFailure_data();
+    void tagMutationReportsEnumerationFailure();
     void assignsStableAnchorIdsIndependentOfOrderStorage();
     void persistsAndSearchesResourceMetadata();
     void preservesContentAcrossPointReadsAndLifecycleChanges();
@@ -45,6 +47,7 @@ private slots:
     void softDeletesAndRestoresResourcesAndAnchors();
     void persistsAnchorLibraryManagementOperations();
     void appliesAtomicBatchesAndCoalescesNotifications();
+    void replacesBatchedSearchRowsAtomically();
     void backsUpRestoresAndImportsAnchorLibraryData();
     void rollsBackArchiveWhenPinWriteFails_data();
     void rollsBackArchiveWhenPinWriteFails();
@@ -62,6 +65,69 @@ private slots:
     void upgradesVersionSevenDatabaseWithLegacyAnchors();
     void upgradesConfiguredExistingDatabaseCopy();
 };
+
+void SqliteRepositoryTest::tagMutationReportsEnumerationFailure_data()
+{
+    QTest::addColumn<bool>("rename");
+    QTest::newRow("rename") << true;
+    QTest::newRow("delete") << false;
+}
+
+void SqliteRepositoryTest::tagMutationReportsEnumerationFailure()
+{
+    QFETCH(bool, rename);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath("pinloom.sqlite3");
+    SqliteLibraryRepository repository;
+    QVERIFY(repository.open(path));
+    QVERIFY(repository.initialize());
+    AnchorLibraryManagementService service(repository);
+    const auto change = [&] { return rename ? service.renameTag("old", "new") : service.deleteTag("old"); };
+    const auto empty = change();
+    QVERIFY2(empty.success, qPrintable(empty.message));
+    QCOMPARE(empty.affectedCount, 0);
+    Resource resource;
+    resource.id = "tagged";
+    resource.title = "tagged file";
+    resource.location = dir.filePath("file.txt");
+    resource.tags = {"keep", "old"};
+    Anchor anchor;
+    anchor.id = "anchor-id";
+    anchor.name = "named";
+    anchor.tags = {"keep", "old"};
+    resource.anchors = {anchor};
+    QVERIFY(repository.upsertResource(resource));
+    const auto before = repository.findResource(resource.id).value();
+    const auto revision = repository.contentRevision();
+    const auto connection = QUuid::createUuid().toString(QUuid::Id128);
+    {
+        auto fault = QSqlDatabase::addDatabase("QSQLITE", connection);
+        fault.setDatabaseName(path);
+        QVERIFY(fault.open());
+        QSqlQuery query(fault);
+        QVERIFY(query.exec("ALTER TABLE resource_aliases RENAME TO hidden_aliases"));
+        const auto failed = change();
+        QVERIFY(!failed.success);
+        QVERIFY2(failed.message.contains("resource_aliases"), qPrintable(failed.message));
+        QCOMPARE(failed.affectedCount, 0);
+        QCOMPARE(repository.contentRevision(), revision);
+        QVERIFY(!service.canUndo());
+        QVERIFY(query.exec("ALTER TABLE hidden_aliases RENAME TO resource_aliases"));
+    }
+    QSqlDatabase::removeDatabase(connection);
+    const auto after = repository.findResource(resource.id).value();
+    QCOMPARE(after.tags, before.tags);
+    QCOMPARE(after.anchors.constFirst().tags, before.anchors.constFirst().tags);
+    QCOMPARE(after.updatedAt, before.updatedAt);
+    const auto retried = change();
+    QVERIFY2(retried.success, qPrintable(retried.message));
+    QCOMPARE(retried.affectedCount, 2);
+    const auto saved = repository.findResource(resource.id).value();
+    const QStringList expected = rename ? QStringList{"keep", "new"} : QStringList{"keep"};
+    QCOMPARE(saved.tags, expected);
+    QCOMPARE(saved.anchors.constFirst().tags, expected);
+}
 
 void SqliteRepositoryTest::rollsBackArchiveWhenPinWriteFails_data()
 {
@@ -799,6 +865,17 @@ void SqliteRepositoryTest::tracksUsageAndRanksRecallSignals()
     QVERIFY(usage->lastOpenedAt.isValid());
     QVERIFY(usage->pinned);
 
+    QString readError;
+    QHash<QString, ResourceUsage> usages;
+    const auto snapshot = repository.allResourcesWithUsage(usages, &readError);
+    QVERIFY2(readError.isEmpty(), qPrintable(readError));
+    QCOMPARE(snapshot.size(), 2);
+    QCOMPARE(snapshot.constFirst().id, cold.id);
+    QVERIFY(!usages.contains(cold.id));
+    QCOMPARE(usages.value(hot.id).openCount, usage->openCount);
+    QCOMPARE(usages.value(hot.id).lastOpenedAt, usage->lastOpenedAt);
+    QVERIFY(usages.value(hot.id).pinned);
+
     const QList<SearchResult> results = repository.search(SearchQuery{QStringLiteral("UART")});
     QCOMPARE(results.size(), 2);
     QCOMPARE(results.first().resource.id, hot.id);
@@ -1269,6 +1346,59 @@ void SqliteRepositoryTest::appliesAtomicBatchesAndCoalescesNotifications()
     QCOMPARE(lastChange.kind, LibraryChangeKind::Usage);
     QCOMPARE(repository.contentRevision(), contentRevision);
     repository.removeChangeListener(listenerId);
+}
+
+void SqliteRepositoryTest::replacesBatchedSearchRowsAtomically()
+{
+    QTemporaryDir dir;
+    SqliteLibraryRepository repository;
+    QVERIFY(repository.open(dir.filePath("library.sqlite3")));
+    QVERIFY(repository.initialize());
+    Resource first;
+    first.id = "batch-0";
+    first.title = "First resource";
+    first.location = dir.filePath(first.id);
+    first.content = "obsoletecontent";
+    first.anchors = {testAnchor("obsoleteanchor")};
+    QVERIFY2(repository.upsertResource(first), qPrintable(repository.lastError()));
+    Resource untouched;
+    untouched.id = "untouched";
+    untouched.title = "Untouched resource";
+    untouched.location = dir.filePath(untouched.id);
+    untouched.content = "unaffectedcontent";
+    QVERIFY(repository.upsertResource(untouched));
+
+    LibraryBatchMutation batch;
+    for (int i = 0; i < 503; ++i) {
+        Resource row;
+        row.id = QStringLiteral("batch-%1").arg(i);
+        row.title = QStringLiteral("Batch item %1").arg(i);
+        row.location = dir.filePath(row.id);
+        row.content = i ? QStringLiteral("batchcontent") : QStringLiteral("transientcontent");
+        batch.upserts.append(row);
+    }
+    first.content = "finalcontent";
+    first.anchors = {testAnchor("finalanchor")};
+    batch.upserts.append(first);
+    const auto matches = [&](const QString &text) { return repository.search(SearchQuery{text}).size(); };
+    const auto revision = repository.changeRevision();
+    batch.resourcePinUpdates = {{"absent-id", true}};
+    QVERIFY(!repository.applyBatch(batch));
+    QCOMPARE(repository.changeRevision(), revision);
+    QCOMPARE(matches("obsoletecontent"), 1);
+    QCOMPARE(matches("obsoleteanchor"), 1);
+    QCOMPARE(matches("batchcontent"), 0);
+
+    batch.resourcePinUpdates.clear();
+    QVERIFY2(repository.applyBatch(batch), qPrintable(repository.lastError()));
+    QCOMPARE(repository.changeRevision(), revision + 1);
+    QCOMPARE(matches("obsoleteanchor"), 0);
+    QCOMPARE(matches("obsoletecontent"), 0);
+    QCOMPARE(matches("transientcontent"), 0);
+    QCOMPARE(matches("finalanchor"), 1);
+    QCOMPARE(matches("finalcontent"), 1);
+    QCOMPARE(matches("unaffectedcontent"), 1);
+    QCOMPARE(repository.findResource(first.id)->content, first.content);
 }
 
 void SqliteRepositoryTest::backsUpRestoresAndImportsAnchorLibraryData()

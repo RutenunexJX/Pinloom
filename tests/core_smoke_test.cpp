@@ -19,6 +19,7 @@
 #include "pinloom/core/Version.h"
 
 #include <QByteArray>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -1493,6 +1494,10 @@ void CoreSmokeTest::managesAnchorLibraryLifecycleIntegrityHistoryAndAutoRelink()
     region.targetFile = missingPath;
     region.locatorType = QStringLiteral("sumatrapdf.rect");
     region.locatorJson = QStringLiteral("{\"page\":3,\"rect\":[10,20,110,80],\"unit\":\"pt\"}");
+    auto locator = anchorLocatorObject(region);
+    locator.insert("document", QJsonObject{{"identity", missingPath}, {"sha256", QString::fromLatin1(
+        QCryptographicHash::hash(QByteArrayLiteral("pdf"), QCryptographicHash::Sha256).toHex())}});
+    region.locatorJson = QString::fromUtf8(QJsonDocument(locator).toJson(QJsonDocument::Compact));
     region.tags = {QStringLiteral("legacy")};
     Anchor duplicateRegion = region;
     duplicateRegion.id = QStringLiteral("design#region-copy");

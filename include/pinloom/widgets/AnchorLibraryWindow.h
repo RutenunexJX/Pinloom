@@ -131,6 +131,7 @@ private slots:
 
 private:
     struct FileViewData;
+    struct FileFilter;
     struct AnchorViewData;
     struct PdfPreviewRequest;
 
@@ -166,11 +167,11 @@ private:
     QList<const AnchorLibraryFile *> selectedFiles() const;
     std::optional<AnchorLibraryAnchor> selectedAnchor() const;
     QList<AnchorLibraryAnchor> selectedAnchors() const;
-    QList<AnchorLibraryAnchor> scopedAnchors(const AnchorLibraryFile &file) const;
+    QList<AnchorLibraryAnchor> scopedAnchors(const AnchorLibraryFile &file, bool trash) const;
     QStringList resourceIdsForFile(const AnchorLibraryFile &file) const;
     QStringList selectedResourceIds() const;
     QList<AnchorReference> selectedAnchorReferences() const;
-    bool fileMatchesFilter(const FileViewData &view) const;
+    bool fileMatchesFilter(const FileViewData &view, const FileFilter &filter) const;
     bool fileHasInvalidLocator(const FileViewData &view) const;
     bool confirmOperation(const QString &title, const QString &message);
     bool createSafetyBackup(const QString &operation);
@@ -230,6 +231,7 @@ private:
 
     AnchorLibraryWindowOptions options_;
     QList<AnchorLibraryFile> files_;
+    QHash<QString, qsizetype> fileIndexByKey_;
     QHash<QString, QStringList> fileResourceIds_;
     QLineEdit *filterEdit_ = nullptr;
     QComboBox *tagFilterCombo_ = nullptr;

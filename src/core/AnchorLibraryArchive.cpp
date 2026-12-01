@@ -274,12 +274,12 @@ AnchorLibraryOperationResult AnchorLibraryArchiveService::exportJson(const QStri
     }
     QJsonArray resources;
     QString readError;
-    const QList<Resource> library = repository_.allResources(&readError);
+    QHash<QString, ResourceUsage> usages;
+    const QList<Resource> library = repository_.allResourcesWithUsage(usages, &readError);
     if (!readError.isEmpty()) return failedArchiveResult(readError);
     for (const Resource &resource : library) {
         QJsonObject object = resourceToJson(resource);
-        const auto usage = repository_.resourceUsage(resource.id);
-        object.insert(QStringLiteral("pinned"), usage.has_value() && usage->pinned);
+        object.insert(QStringLiteral("pinned"), usages.value(resource.id).pinned);
         resources.append(object);
     }
     const QJsonObject root{{QStringLiteral("format"), QStringLiteral("pinloom-anchor-library")},

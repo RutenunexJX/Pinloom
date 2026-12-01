@@ -172,6 +172,11 @@ void appendUnique(QStringList &values, const QString &value)
     }
 }
 
+void appendResourceId(QStringList &ids, const QString &id)
+{
+    if (!id.isEmpty() && !ids.contains(id)) ids.append(id);
+}
+
 QStringList editorValues(const QString &text, bool retainIdentityDuplicates = false)
 {
     QStringList values;
@@ -510,6 +515,19 @@ struct AnchorLibraryWindow::PdfPreviewRequest {
     quint64 generation = 0;
     bool showExpanded = false;
     PdfLocatorPreviewCancellation cancellation = std::make_shared<std::atomic_bool>(false);
+};
+
+struct AnchorLibraryWindow::FileFilter {
+    bool trash;
+    QString fileTag;
+    QString anchorTag;
+    int kind;
+    QString app;
+    QString directory;
+    QDateTime markedSince;
+    UsageFilter usage;
+    QDateTime openedSince;
+    QString text;
 };
 
 struct AnchorLibraryWindow::FileViewData {
@@ -1082,7 +1100,8 @@ void AnchorLibraryWindow::refreshLibrary()
     const QList<AnchorLibraryFile> provided = options_.filesProvider ? options_.filesProvider() : QList<AnchorLibraryFile>{};
     files_.clear();
     fileResourceIds_.clear();
-    QHash<QString, int> groupedIndexes;
+    fileIndexByKey_.clear();
+    fileIndexByKey_.reserve(provided.size());
     for (AnchorLibraryFile file : provided) {
         for (AnchorLibraryAnchor &entry : file.anchors) {
             if (entry.resourceId.trimmed().isEmpty()) entry.resourceId = file.resource.id;
@@ -1093,10 +1112,10 @@ void AnchorLibraryWindow::refreshLibrary()
         if (file.usage.resourceId.trimmed().isEmpty()) file.usage.resourceId = file.resource.id;
         const QString key = fileGroupingKey(file.resource);
         // Anchorless records still own metadata when multiple records share a file row.
-        appendUnique(fileResourceIds_[key], file.resource.id);
-        const auto existing = groupedIndexes.constFind(key);
-        if (existing == groupedIndexes.constEnd()) {
-            groupedIndexes.insert(key, files_.size());
+        appendResourceId(fileResourceIds_[key], file.resource.id);
+        const auto existing = fileIndexByKey_.constFind(key);
+        if (existing == fileIndexByKey_.constEnd()) {
+            fileIndexByKey_.insert(key, files_.size());
             files_.append(file);
         } else {
             AnchorLibraryFile &grouped = files_[existing.value()];
@@ -1104,6 +1123,10 @@ void AnchorLibraryWindow::refreshLibrary()
             mergeUsage(grouped.usage, file.usage);
             for (const AnchorLibraryAnchor &entry : file.anchors) appendUniqueAnchor(grouped, entry);
         }
+    }
+    for (auto it = fileIndexByKey_.cbegin(); it != fileIndexByKey_.cend(); ++it) {
+        auto &ids = fileResourceIds_[it.key()];
+        for (const auto &entry : std::as_const(files_).at(it.value()).anchors) appendResourceId(ids, entry.resourceId);
     }
     refreshFilterChoices();
     applyFilter();
@@ -1137,19 +1160,19 @@ QJsonObject AnchorLibraryWindow::commandViewState() const
 
 bool AnchorLibraryWindow::selectIdentity(const QString &resourceId, const QString &anchorId)
 {
+    Anchor identity;
+    identity.id = anchorId;
+    const auto anchorKey = anchorIdentityKey(identity);
     for (int row = 0; row < fileTable_->rowCount(); ++row) {
         const auto *item = fileTable_->item(row, 0);
-        const auto *file = item ? fileForKey(item->data(FileKeyRole).toString()) : nullptr;
-        if (!file) continue;
-        bool contains = file->resource.id == resourceId;
-        for (const auto &anchor : file->anchors) contains |= anchor.resourceId == resourceId;
-        if (!contains || !selectFileAt(row)) continue;
+        if (!item) continue;
+        const auto owners = fileResourceIds_.constFind(item->data(FileKeyRole).toString());
+        if (owners == fileResourceIds_.cend() || !owners->contains(resourceId) || !selectFileAt(row)) continue;
         if (anchorId.isEmpty()) return true;
-        Anchor identity; identity.id = anchorId;
         for (int anchorRow = 0; anchorRow < anchorTable_->rowCount(); ++anchorRow) {
             const auto *name = anchorTable_->item(anchorRow, 0);
             if (name && name->data(ResourceIdRole).toString() == resourceId
-                && name->data(AnchorIdentityRole).toString() == anchorIdentityKey(identity))
+                && name->data(AnchorIdentityRole).toString() == anchorKey)
                 return selectAnchorAt(anchorRow);
         }
     }
@@ -1327,7 +1350,7 @@ bool AnchorLibraryWindow::restoreSelectedFiles()
     QStringList ids;
     for (const AnchorLibraryFile *file : selectedFiles()) {
         if (file->resource.deleted) {
-            for (const QString &id : resourceIdsForFile(*file)) appendUnique(ids, id);
+            for (const QString &id : resourceIdsForFile(*file)) appendResourceId(ids, id);
         }
     }
     if (ids.isEmpty()) return false;
@@ -1369,7 +1392,7 @@ bool AnchorLibraryWindow::permanentlyClearSelectedFileMetadata()
     QStringList ids;
     for (const AnchorLibraryFile *file : selectedFiles()) {
         if (!file->resource.deleted) continue;
-        for (const QString &id : resourceIdsForFile(*file)) appendUnique(ids, id);
+        for (const QString &id : resourceIdsForFile(*file)) appendResourceId(ids, id);
     }
     if (ids.isEmpty()) {
         statusText_ = tr("Select file Alias and Tag metadata in Trash");
@@ -1903,7 +1926,7 @@ void AnchorLibraryWindow::applyFilter()
         const bool targetExists = view.targetExists();
         if (file->resource.deleted) states.append(tr("Archived"));
         else states.append(targetExists ? tr("Ready") : tr("Missing"));
-        const int records = resourceIdsForFile(*file).size();
+        const auto records = fileResourceIds_.value(key).size();
         if (records > 1) states.append(tr("%1 records").arg(records));
         if (targetExists && fileHasInvalidLocator(view)) {
             states.append(tr("Invalid locator"));
@@ -1975,7 +1998,7 @@ void AnchorLibraryWindow::populateSelectedFileAnchors()
     const int verticalScroll = anchorTable_->verticalScrollBar()->value();
     const int horizontalScroll = anchorTable_->horizontalScrollBar()->value();
     const AnchorLibraryFile *file = selectedFile();
-    const QList<AnchorViewData> anchors = file ? sortedAnchors(scopedAnchors(*file)) : QList<AnchorViewData>{};
+    const QList<AnchorViewData> anchors = file ? sortedAnchors(scopedAnchors(*file, isTrashVisible())) : QList<AnchorViewData>{};
     anchorTable_->populateRows(anchors.size(), [&](int row) {
         const AnchorViewData &view = anchors.at(row);
         const AnchorLibraryAnchor &entry = view.entry;
@@ -2078,8 +2101,8 @@ void AnchorLibraryWindow::populateInspector()
 
 const AnchorLibraryFile *AnchorLibraryWindow::fileForKey(const QString &key) const
 {
-    for (const AnchorLibraryFile &file : files_) if (fileGroupingKey(file.resource) == key) return &file;
-    return nullptr;
+    const auto it = fileIndexByKey_.constFind(key);
+    return it == fileIndexByKey_.constEnd() ? nullptr : &files_.at(it.value());
 }
 
 const AnchorLibraryFile *AnchorLibraryWindow::selectedFile() const
@@ -2132,33 +2155,26 @@ QList<AnchorLibraryAnchor> AnchorLibraryWindow::selectedAnchors() const
     return selected;
 }
 
-QList<AnchorLibraryAnchor> AnchorLibraryWindow::scopedAnchors(const AnchorLibraryFile &file) const
+QList<AnchorLibraryAnchor> AnchorLibraryWindow::scopedAnchors(const AnchorLibraryFile &file, bool trash) const
 {
-    QList<AnchorLibraryAnchor> anchors;
-    const bool trash = isTrashVisible();
-    if (!trash && file.resource.deleted) return anchors;
-    for (const AnchorLibraryAnchor &entry : file.anchors) {
-        if (isValidAnchorLibraryAnchor(entry.anchor)
-            && entry.anchor.deleted == trash) {
-            anchors.append(entry);
-        }
-    }
+    if (!trash && file.resource.deleted) return {};
+    auto anchors = file.anchors;
+    anchors.removeIf([trash](const AnchorLibraryAnchor &entry) {
+        return entry.anchor.deleted != trash || !isValidAnchorLibraryAnchor(entry.anchor);
+    });
     return anchors;
 }
 
 QStringList AnchorLibraryWindow::resourceIdsForFile(const AnchorLibraryFile &file) const
 {
-    QStringList ids = fileResourceIds_.value(fileGroupingKey(file.resource));
-    appendUnique(ids, file.resource.id);
-    for (const AnchorLibraryAnchor &entry : file.anchors) appendUnique(ids, entry.resourceId);
-    return ids;
+    return fileResourceIds_.value(fileGroupingKey(file.resource));
 }
 
 QStringList AnchorLibraryWindow::selectedResourceIds() const
 {
     QStringList ids;
     for (const AnchorLibraryFile *file : selectedFiles()) {
-        for (const QString &id : resourceIdsForFile(*file)) appendUnique(ids, id);
+        for (const QString &id : resourceIdsForFile(*file)) appendResourceId(ids, id);
     }
     return ids;
 }
@@ -2170,48 +2186,35 @@ QList<AnchorReference> AnchorLibraryWindow::selectedAnchorReferences() const
     return references;
 }
 
-bool AnchorLibraryWindow::fileMatchesFilter(const FileViewData &view) const
+bool AnchorLibraryWindow::fileMatchesFilter(const FileViewData &view, const FileFilter &filter) const
 {
     const AnchorLibraryFile &file = *view.file;
     const QList<AnchorLibraryAnchor> &anchors = view.anchors;
-    if (!isTrashVisible() && file.resource.deleted) return false;
-    const bool hasFileMarker = hasAnchorLibraryUserMarker(file.resource, file.usage);
-    if (!isTrashVisible() && anchors.isEmpty() && !hasFileMarker) return false;
-    if (isTrashVisible() && anchors.isEmpty() && !file.resource.deleted) return false;
-    const QString selectedFileTag = tagFilterCombo_->currentData().toString();
-    if (!selectedFileTag.isEmpty()
-        && !file.resource.tags.contains(selectedFileTag, Qt::CaseInsensitive)) return false;
-    const QString selectedAnchorTag = anchorTagFilterCombo_->currentData().toString();
-    if (!selectedAnchorTag.isEmpty()) {
+    if (!filter.trash && anchors.isEmpty() && !hasAnchorLibraryUserMarker(file.resource, file.usage)) return false;
+    if (filter.trash && anchors.isEmpty() && !file.resource.deleted) return false;
+    if (!filter.anchorTag.isEmpty()) {
         const bool matched = std::any_of(anchors.cbegin(), anchors.cend(), [&](const AnchorLibraryAnchor &entry) {
-            return entry.anchor.tags.contains(selectedAnchorTag, Qt::CaseInsensitive);
+            return entry.anchor.tags.contains(filter.anchorTag, Qt::CaseInsensitive);
         });
         if (!matched) return false;
     }
-    const int kind = kindFilterCombo_->currentData().toInt();
-    if (kind >= 0 && static_cast<int>(file.resource.kind) != kind) return false;
-    const QString app = appFilterCombo_->currentData().toString();
-    if (!app.isEmpty()) {
+    if (!filter.app.isEmpty()) {
         bool matched = false;
-        for (const AnchorLibraryAnchor &entry : anchors) if (sameText(entry.anchor.targetApp, app)) { matched = true; break; }
+        for (const AnchorLibraryAnchor &entry : anchors) if (sameText(entry.anchor.targetApp, filter.app)) { matched = true; break; }
         if (!matched) return false;
     }
-    const QString directory = QDir::fromNativeSeparators(directoryFilterEdit_->text().trimmed());
-    if (!directory.isEmpty() && !QDir::fromNativeSeparators(file.resource.location).contains(directory, Qt::CaseInsensitive)) return false;
-    const int days = timeFilterCombo_->currentData().toInt();
-    if (days > 0) {
+    if (filter.markedSince.isValid()) {
         const QDateTime &modified = view.markedAt();
-        if (!modified.isValid() || modified < QDateTime::currentDateTimeUtc().addDays(-days)) return false;
+        if (!modified.isValid() || modified < filter.markedSince) return false;
     }
-    const auto usage = static_cast<UsageFilter>(usageFilterCombo_->currentData().toInt());
-    if (usage == UsageFilter::Pinned && !isPinned(file)) return false;
-    if (usage == UsageFilter::RecentlyOpened) {
+    if (filter.usage == UsageFilter::Pinned && !isPinned(file)) return false;
+    if (filter.usage == UsageFilter::RecentlyOpened) {
         const QDateTime &opened = view.openedAt();
-        if (!opened.isValid() || opened < QDateTime::currentDateTimeUtc().addDays(-30)) return false;
+        if (!opened.isValid() || opened < filter.openedSince) return false;
     }
-    if (usage == UsageFilter::NeverOpened && view.openCount() > 0) return false;
+    if (filter.usage == UsageFilter::NeverOpened && view.openCount() > 0) return false;
 
-    const QString needle = filterEdit_->text().trimmed();
+    const QString &needle = filter.text;
     if (needle.isEmpty()) return true;
     if (containsText(view.name(), needle)
         || containsText(file.resource.location, needle)
@@ -3139,12 +3142,23 @@ void AnchorLibraryWindow::scheduleRepositoryRefresh()
 QList<AnchorLibraryWindow::FileViewData> AnchorLibraryWindow::sortedVisibleFiles() const
 {
     QList<FileViewData> visible;
+    const int days = timeFilterCombo_->currentData().toInt();
+    const auto now = QDateTime::currentDateTimeUtc();
+    const FileFilter filter{isTrashVisible(), tagFilterCombo_->currentData().toString(),
+        anchorTagFilterCombo_->currentData().toString(), kindFilterCombo_->currentData().toInt(),
+        appFilterCombo_->currentData().toString(), QDir::fromNativeSeparators(directoryFilterEdit_->text().trimmed()),
+        days > 0 ? now.addDays(-days) : QDateTime{}, static_cast<UsageFilter>(usageFilterCombo_->currentData().toInt()),
+        now.addDays(-30), filterEdit_->text().trimmed()};
     const bool sortTags = std::any_of(fileSortKeys_.cbegin(), fileSortKeys_.cend(), [](const SortKey &key) {
         return key.column == FileTagsColumn;
     });
     for (const AnchorLibraryFile &file : files_) {
-        FileViewData view(&file, scopedAnchors(file));
-        if (!fileMatchesFilter(view)) continue;
+        if (!filter.trash && file.resource.deleted) continue;
+        if (!filter.fileTag.isEmpty() && !file.resource.tags.contains(filter.fileTag, Qt::CaseInsensitive)) continue;
+        if (filter.kind >= 0 && static_cast<int>(file.resource.kind) != filter.kind) continue;
+        if (!filter.directory.isEmpty() && !QDir::fromNativeSeparators(file.resource.location).contains(filter.directory, Qt::CaseInsensitive)) continue;
+        FileViewData view(&file, scopedAnchors(file, filter.trash));
+        if (!fileMatchesFilter(view, filter)) continue;
         view.prepareForDisplay(sortTags);
         visible.append(std::move(view));
     }

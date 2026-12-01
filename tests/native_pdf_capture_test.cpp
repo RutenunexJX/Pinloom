@@ -1,8 +1,12 @@
 #include "pinloom/application/CommandService.h"
+#include "pinloom/application/DeskGridPdfTarget.h"
 #include "pinloom/application/NativePdfCapture.h"
+#include "pinloom/core/AnchorLibraryManagement.h"
+#include "pinloom/core/AnchorLocator.h"
 #include "pinloom/core/SqliteLibraryRepository.h"
 #include "pinloom/core/InMemoryLibraryRepository.h"
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -46,6 +50,114 @@ QJsonObject textCapture(const QString &path)
 class NativePdfCaptureTest : public QObject {
     Q_OBJECT
 private slots:
+    void relinksPdfByContentAndResolvesAfterReopen_data()
+    {
+        QTest::addColumn<bool>("legacy");
+        QTest::addColumn<bool>("text");
+        QTest::newRow("0.4.27-rectangle") << true << false;
+        QTest::newRow("0.4.27-text") << true << true;
+        QTest::newRow("stored-hash-rectangle") << false << false;
+        QTest::newRow("stored-hash-text") << false << true;
+    }
+
+    void relinksPdfByContentAndResolvesAfterReopen()
+    {
+        QFETCH(bool, legacy);
+        QFETCH(bool, text);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        const auto path = temp.filePath("reference.pdf");
+        const auto copies = temp.filePath("copies");
+        QVERIFY(QDir().mkpath(copies));
+        const auto copy = QDir(copies).filePath("reference.pdf");
+        const auto different = temp.filePath("different.pdf");
+        QVERIFY(fixture(path));
+        QVERIFY(QFile::copy(path, copy));
+        QVERIFY(QFile::copy(path, different));
+        const auto originalTime = QFileInfo(path).lastModified();
+        const auto copyTime = originalTime.addSecs(7200);
+        {
+            QFile changed(different);
+            QVERIFY(changed.open(QIODevice::ReadWrite));
+            QVERIFY(changed.seek(10));
+            QCOMPARE(changed.write("X"), 1);
+            QVERIFY(changed.flush());
+            QVERIFY(changed.setFileTime(originalTime, QFileDevice::FileModificationTime));
+            QFile same(copy);
+            QVERIFY(same.open(QIODevice::ReadWrite));
+            QVERIFY(same.setFileTime(copyTime, QFileDevice::FileModificationTime));
+        }
+        QCOMPARE(QFileInfo(different).size(), QFileInfo(path).size());
+        QCOMPARE(QFileInfo(different).lastModified(), originalTime);
+        QVERIFY(QFileInfo(copy).lastModified() != originalTime);
+        const auto request = text ? textCapture(path) : capture(path);
+        const auto db = temp.filePath("pinloom.sqlite3");
+        QString resourceId, anchorId;
+        QJsonObject originalLocator;
+        {
+            SqliteLibraryRepository repository;
+            QVERIFY(repository.open(db));
+            QVERIFY(repository.initialize());
+            auto prepared = nativePdfCaptureDraft(request);
+            QVERIFY2(prepared.error.isEmpty(), qPrintable(prepared.error));
+            const auto fresh = prepared.draft;
+            if (legacy) prepared.draft.pdfContentSha256.clear();
+            AnchorCaptureCommitService captures(repository);
+            const auto id = request["captureId"].toString();
+            const auto saved = captures.commit(prepared.draft, id);
+            QVERIFY2(saved.success(), qPrintable(saved.error));
+            QVERIFY(captures.commit(fresh, id).replayed);
+            originalLocator = anchorLocatorObject(saved.anchor);
+            QCOMPARE(originalLocator["document"].toObject().contains("sha256"), !legacy);
+            resourceId = saved.resource.id;
+            anchorId = saved.anchor.id;
+            AnchorLibraryManagementService service(repository);
+            const auto wrong = service.relinkResources({resourceId}, different);
+            QVERIFY(!wrong.success);
+            QVERIFY2(wrong.message.contains("different content"), qPrintable(wrong.message));
+            QVERIFY(!service.canUndo());
+            QCOMPARE(repository.findResource(resourceId)->anchors.first().locatorJson, saved.anchor.locatorJson);
+            QVERIFY(QFile::remove(path));
+            if (legacy) {
+                const auto unverifiable = service.autoRelinkMissingResources({resourceId}, copies);
+                QVERIFY(!unverifiable.success);
+                QCOMPARE(unverifiable.unresolvedCount, 1);
+                QCOMPARE(repository.findResource(resourceId)->location, path);
+                QVERIFY(QFile::copy(copy, path));
+                QFile restored(path);
+                QVERIFY(restored.open(QIODevice::ReadWrite));
+                QVERIFY(restored.setFileTime(originalTime, QFileDevice::FileModificationTime));
+            }
+            const auto linked = legacy ? service.relinkResources({resourceId}, copy)
+                                       : service.autoRelinkMissingResources({resourceId}, copies);
+            QVERIFY2(linked.success, qPrintable(linked.message));
+            QCOMPARE(linked.affectedCount, 1);
+        }
+        SqliteLibraryRepository reopened;
+        QVERIFY(reopened.open(db));
+        QVERIFY(reopened.initialize());
+        const auto stored = reopened.findResource(resourceId).value();
+        const auto anchor = stored.anchors.constFirst();
+        QCOMPARE(stored.location, copy);
+        QCOMPARE(anchor.targetFile, copy);
+        QCOMPARE(anchor.id, anchorId);
+        auto locator = anchorLocatorObject(anchor);
+        const auto document = locator.take("document").toObject();
+        QCOMPARE(document["identity"].toString(), QFileInfo(copy).canonicalFilePath());
+        QCOMPARE(document["modifiedMilliseconds"].toString(), QString::number(copyTime.toMSecsSinceEpoch()));
+        QCOMPARE(document["sha256"].toString().size(), 64);
+        originalLocator.remove("document");
+        QCOMPARE(locator, originalLocator);
+        const auto resolved = resolveDeskGridPdfTarget({{"target", copy}, {"locator", QJsonObject{
+            {"library", temp.path()}, {"resourceId", resourceId}, {"anchorId", anchorId}}}}, temp.path());
+        QVERIFY2(resolved["ok"].toBool(), QJsonDocument(resolved).toJson().constData());
+        const auto position = QJsonDocument::fromJson(resolved["result"].toObject()["position"].toString().toUtf8()).object();
+        QCOMPARE(position["anchorId"].toString(), anchorId);
+        QCOMPARE(position["page"], locator["page"]);
+        QCOMPARE(position["rect"], locator["rect"]);
+        if (text) QCOMPARE(position["selection"], locator["selection"]);
+    }
+
     void preservesNativeTextAndDistinctOccurrences()
     {
         QTemporaryDir temp; const auto path = temp.filePath("中文 PDF.pdf"); QVERIFY(fixture(path));

@@ -83,6 +83,8 @@
 #include <QScreen>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSqlDatabase>
+#include <QSqlQuery>
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QTemporaryDir>
@@ -109,6 +111,9 @@ private slots:
     void clipTrayPresenterSyncsRuntimeStatusAndErrors();
     void clipTrayControllerRoutesSettingsAndDiagnosticsActions();
     void clipResidentRuntimeStartsStopsCaptureAndTray();
+    void clipResidentCapturesExternalCopyAfterWriteFailure();
+    void tagManagerKeepsDialogOnReadFailure_data();
+    void tagManagerKeepsDialogOnReadFailure();
     void clipResidentRuntimePauseResumeAndQuitActions();
     void clipResidentFactoryReportsMissingDependencies();
     void clipResidentFactoryCreatesInMemoryAndSqliteHosts();
@@ -128,6 +133,7 @@ private slots:
     void anchorLibraryRefreshesScopedAndFilesystemValues();
     void anchorLibraryWindowShowsMetadataOnlyInboxFiles();
     void anchorLibraryClearsAnchorlessFileMetadataFromContextMenu();
+    void anchorLibrarySelectsExactGroupedResourceIds();
     void anchorLibraryConfirmationDefaultsToCancelAndUsesEla();
     void anchorLibraryAutomaticPdfPreviewIsQuiet();
     void singleInstanceGuardActivatesPrimaryFromSecondLaunch();
@@ -303,6 +309,8 @@ private:
 
 class FakeClipboardTextAccessor : public ClipboardTextAccessor {
 public:
+    bool failWrite = false;
+    std::function<void(const QString &)> onWrite;
     quint64 revision() const override { return revision_; }
 
     QString text() const override
@@ -312,9 +320,11 @@ public:
 
     bool setText(const QString &text) override
     {
+        if (failWrite) return false;
         text_ = text;
         ++revision_;
         writes_.append(text);
+        if (onWrite) onWrite(text);
         return true;
     }
 
@@ -841,6 +851,42 @@ void WidgetSmokeTest::clipResidentRuntimeStartsStopsCaptureAndTray()
     QCOMPARE(trayBackend.visibleChanges(), 2);
     QCOMPARE(runningSignals, (QList<bool>{true, false}));
     QCOMPARE(pasteCalls, 0);
+}
+
+void WidgetSmokeTest::clipResidentCapturesExternalCopyAfterWriteFailure()
+{
+    InMemoryClipRepository repository;
+    FakeClipboardTextSource source;
+    FakeClipboardTextAccessor clipboard;
+    FakeClipTrayBackend tray;
+    int pastes = 0;
+    ClipResidentRuntime runtime(repository, makeResidentRuntimeDependencies(source, clipboard, tray, pastes));
+    QVERIFY(runtime.start());
+    auto &insertion = runtime.insertionService();
+    auto options = insertion.options();
+    options.restoreOriginalClipboardOnSuccess = false;
+    insertion.setOptions(options);
+    QSignalSpy captured(&runtime.captureService(), &ClipboardCaptureService::captured);
+    Clip clip;
+    clip.text = QStringLiteral("Saved Clip body");
+    clipboard.onWrite = [&](const QString &text) { source.setText(text); };
+    clipboard.failWrite = true;
+    QCOMPARE(insertion.insertClip(clip).status, ClipInsertionStatus::ClipboardWriteFailed);
+    QCOMPARE(captured.count(), 0);
+    clipboard.setInitialText(QStringLiteral("external copy"));
+    source.setText(clipboard.text());
+    QCOMPARE(captured.count(), 1);
+    QCOMPARE(repository.temporaryClips().constFirst().text, clipboard.text());
+    clipboard.failWrite = false;
+    QVERIFY(insertion.insertClip(clip).inserted());
+    source.setText(clip.text); // Queued notifications can follow the synchronous one.
+    source.setText(clip.text);
+    QCOMPARE(captured.count(), 1);
+    QCOMPARE(repository.temporaryClips().size(), 1);
+    clipboard.setInitialText(clip.text); // A different writer can copy identical text.
+    source.setText(clip.text);
+    QCOMPARE(captured.count(), 2);
+    QCOMPARE(pastes, 1);
 }
 
 void WidgetSmokeTest::clipResidentRuntimePauseResumeAndQuitActions()
@@ -1486,6 +1532,81 @@ void WidgetSmokeTest::anchorLibraryConfirmationDefaultsToCancelAndUsesEla()
         for (auto *widget : window.findChildren<QWidget *>())
             if (widget->inherits("ElaMaskWidget")) QVERIFY(!widget->isVisible());
     }
+}
+
+void WidgetSmokeTest::tagManagerKeepsDialogOnReadFailure_data()
+{
+    QTest::addColumn<bool>("rename");
+    QTest::newRow("rename") << true;
+    QTest::newRow("delete") << false;
+}
+
+void WidgetSmokeTest::tagManagerKeepsDialogOnReadFailure()
+{
+    QFETCH(bool, rename);
+    QTemporaryDir dir;
+    const auto path = dir.filePath("pinloom.sqlite3");
+    SqliteLibraryRepository repository;
+    QVERIFY(repository.open(path));
+    QVERIFY(repository.initialize());
+    Resource tagged;
+    tagged.id = "marked";
+    tagged.title = "Marked file";
+    tagged.location = dir.filePath("marked.txt");
+    tagged.tags = {"old"};
+    tagged.explicitlyRetained = true;
+    QVERIFY2(repository.upsertResource(tagged), qPrintable(repository.lastError()));
+    AnchorLibraryManagementService service(repository);
+    AnchorLibraryWindowOptions options;
+    options.repository = &repository;
+    options.managementService = &service;
+    options.confirmationHandler = [](const QString &, const QString &) { return true; };
+    AnchorLibraryWindow window(options);
+    QAction *open = nullptr;
+    for (auto *action : window.findChildren<QAction *>()) {
+        if (action->text() == window.tr("Tag manager")) open = action;
+    }
+    QVERIFY(open);
+    const QString connection = "tag-manager-fault";
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    auto db = QSqlDatabase::addDatabase("QSQLITE", connection);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QSqlQuery fault(db);
+    bool stayedOpen = false;
+    QTimer watchdog;
+    connect(&watchdog, &QTimer::timeout, &window, [] {
+        if (auto *modal = qobject_cast<QDialog *>(QApplication::activeModalWidget())) modal->reject();
+    });
+    watchdog.start(3000);
+    QTimer::singleShot(0, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog) return;
+        const auto close = qScopeGuard([dialog] { dialog->reject(); });
+        auto *table = dialog->findChild<Ui::Table *>("anchorLibraryTagManagerTable");
+        QVERIFY(table && table->rowCount() == 1);
+        table->selectRow(0);
+        QVERIFY(fault.exec("ALTER TABLE resource_aliases RENAME TO unavailable_aliases"));
+        if (rename) QTimer::singleShot(0, dialog, [] {
+            auto *input = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (auto *edit = input ? input->findChild<QLineEdit *>() : nullptr) {
+                edit->setText("new");
+                input->accept();
+            }
+        });
+        for (auto *button : dialog->findChildren<QPushButton *>()) {
+            if (button->text() == window.tr(rename ? "Rename" : "Delete")) {
+                button->click();
+                stayedOpen = dialog->isVisible() && QApplication::activeModalWidget() == dialog;
+                break;
+            }
+        }
+    });
+    open->trigger();
+    QVERIFY(stayedOpen);
+    QVERIFY2(window.statusText().contains("resource_aliases"), qPrintable(window.statusText()));
+    QVERIFY(fault.exec("ALTER TABLE unavailable_aliases RENAME TO resource_aliases"));
+    QCOMPARE(repository.findResource(tagged.id)->tags, tagged.tags);
 }
 
 void WidgetSmokeTest::anchorLibraryWindowListsFiltersAndJumpsMarkedFiles()
@@ -2485,6 +2606,29 @@ void WidgetSmokeTest::anchorLibraryWindowSupportsInlineEditingAndContextLifecycl
     window.close();
 }
 
+void WidgetSmokeTest::anchorLibrarySelectsExactGroupedResourceIds()
+{
+    QTemporaryDir dir;
+    AnchorLibraryFile first;
+    first.resource.id = "Case";
+    first.resource.location = dir.filePath("grouped.pdf");
+    first.resource.tags = {"marked"};
+    auto second = first;
+    second.resource.id = "case";
+    Anchor point;
+    point.id = "point";
+    point.name = "Point";
+    second.anchors.append({second.resource.id, point});
+    AnchorLibraryWindowOptions options;
+    options.filesProvider = [=] { return QList<AnchorLibraryFile>{first, second}; };
+    AnchorLibraryWindow window(options);
+    QCOMPARE(window.visibleFileCount(), 1);
+    QVERIFY(window.selectIdentity("Case"));
+    QVERIFY(window.selectIdentity("case", "point"));
+    QVERIFY(!window.selectIdentity("Case", "point"));
+    QVERIFY(!window.selectIdentity("CASE"));
+}
+
 void WidgetSmokeTest::anchorLibraryClearsAnchorlessFileMetadataFromContextMenu()
 {
     QTemporaryDir directory;
@@ -2553,6 +2697,9 @@ void WidgetSmokeTest::anchorLibraryClearsAnchorlessFileMetadataFromContextMenu()
     QVERIFY(table);
     QCOMPARE(window.visibleFileCount(), 1);
     QCOMPARE(window.visibleAnchorCount(), 0);
+    QVERIFY(window.selectIdentity(QStringLiteral("metadata-0")));
+    QVERIFY(window.selectIdentity(QStringLiteral("metadata-1")));
+    QVERIFY(!window.selectIdentity(QStringLiteral("active-file")));
     const auto inspectMenu = [&](bool expectedClearAction, bool trigger) {
         bool verified = false;
         QTimer actionTimer, watchdog;

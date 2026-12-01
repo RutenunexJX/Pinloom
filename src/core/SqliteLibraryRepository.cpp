@@ -849,6 +849,11 @@ QList<GlobalIdentityConflict> SqliteLibraryRepository::identityConflicts() const
 
 bool SqliteLibraryRepository::upsertResource(const Resource &resource)
 {
+    return writeResource(resource, false);
+}
+
+bool SqliteLibraryRepository::writeResource(const Resource &resource, bool searchRowsCleared)
+{
     lastError_.clear();
     lastIdentityConflict_.reset();
     if (!isOpen()) {
@@ -864,15 +869,14 @@ bool SqliteLibraryRepository::upsertResource(const Resource &resource)
     if (!beginTransaction()) {
         return false;
     }
-    const std::optional<Resource> existingResource = findResource(storedResource.id);
-    if (!lastError_.isEmpty()) {
-        rollbackTransaction();
-        return false;
-    }
-    QHash<QString, GlobalIdentityObject> identityUpdates;
-    addIdentityReplacement(identityUpdates, existingResource, storedResource);
-
     if (!identityUpdatesDeferred_) {
+        const auto existingResource = findResource(storedResource.id, nullptr);
+        if (!lastError_.isEmpty()) {
+            rollbackTransaction();
+            return false;
+        }
+        QHash<QString, GlobalIdentityObject> identityUpdates;
+        addIdentityReplacement(identityUpdates, existingResource, storedResource);
         QString identityError;
         if (!replaceSqliteGlobalIdentityObjects(database_,
                                                 identityUpdates.values(),
@@ -909,11 +913,11 @@ bool SqliteLibraryRepository::upsertResource(const Resource &resource)
         return false;
     }
 
-    for (const QString &table : {QStringLiteral("resource_tags"),
-                                QStringLiteral("resource_aliases"),
-                                QStringLiteral("anchors"),
-                                QStringLiteral("resource_fts"),
-                                QStringLiteral("anchor_fts")}) {
+    if (!searchRowsCleared && !clearSearchRows({storedResource.id})) {
+        rollbackTransaction();
+        return false;
+    }
+    for (const QString &table : {QStringLiteral("resource_tags"), QStringLiteral("resource_aliases"), QStringLiteral("anchors")}) {
         QSqlQuery deleteQuery(database_);
         deleteQuery.prepare(QStringLiteral("DELETE FROM %1 WHERE resource_id = ?").arg(table));
         deleteQuery.addBindValue(storedResource.id);
@@ -1199,21 +1203,9 @@ QList<SearchResult> SqliteLibraryRepository::search(const SearchQuery &query,
         return {};
     }
     if (entireCatalog) {
-        const auto snapshot = readResources(false, query.includeDeleted);
-        if (!lastError_.isEmpty()) return {};
         QHash<QString, ResourceUsage> usages;
-        QSqlQuery rows(database_);
-        rows.setForwardOnly(true);
-        if (rows.exec(QStringLiteral("SELECT resource_id, open_count, last_opened_at, pinned FROM resource_usage"))) {
-            while (rows.next()) {
-                const auto usage = hydrateResourceUsage(rows);
-                usages.insert(usage.resourceId, usage);
-            }
-        }
-        if (rows.lastError().isValid()) {
-            setLastError(rows.lastError().text());
-            return {};
-        }
+        const auto snapshot = readResources(false, query.includeDeleted, &usages);
+        if (!lastError_.isEmpty()) return {};
         if (readCounts) {
             readCounts->resourceUsageReads = 1;
             readCounts->resourceHydrations = snapshot.size();
@@ -1583,7 +1575,7 @@ bool SqliteLibraryRepository::applyBatch(const LibraryBatchMutation &mutation)
     }
     for (const QString &resourceIdValue : mutation.permanentlyDeleteResourceIds) {
         const QString resourceId = resourceIdValue.trimmed();
-        const std::optional<Resource> existing = findResource(resourceId);
+        const std::optional<Resource> existing = findResource(resourceId, nullptr);
         if (!existing.has_value()) {
             setLastError(QStringLiteral("Resource not found: %1").arg(resourceId));
             rollbackTransaction();
@@ -1599,12 +1591,14 @@ bool SqliteLibraryRepository::applyBatch(const LibraryBatchMutation &mutation)
             return false;
         }
         const Resource normalized = normalizedResource(resource);
-        if (!originals.contains(normalized.id)) originals.insert(normalized.id, findResource(normalized.id));
+        if (!originals.contains(normalized.id)) {
+            originals.insert(normalized.id, findResource(normalized.id, nullptr));
+            if (!lastError_.isEmpty()) {
+                rollbackTransaction();
+                return false;
+            }
+        }
         replacements.insert(normalized.id, normalized);
-    }
-    if (!lastError_.isEmpty()) {
-        rollbackTransaction();
-        return false;
     }
     QHash<QString, GlobalIdentityObject> identityUpdates;
     for (auto it = replacements.cbegin(); it != replacements.cend(); ++it) {
@@ -1635,8 +1629,14 @@ bool SqliteLibraryRepository::applyBatch(const LibraryBatchMutation &mutation)
             succeeded = false;
         }
     }
+    QSet<QString> clearedSearchIds;
+    if (succeeded && (mutation.upserts.size() > 1 || mutation.clearExistingResources)) {
+        for (const auto &resource : mutation.upserts) clearedSearchIds.insert(resource.id);
+        if (!mutation.clearExistingResources) succeeded = clearSearchRows(clearedSearchIds.values());
+    }
     for (const Resource &resource : mutation.upserts) {
-        if (succeeded && !upsertResource(resource)) {
+        // A second write to the same ID must replace the first write's search rows.
+        if (succeeded && !writeResource(resource, clearedSearchIds.remove(resource.id))) {
             succeeded = false;
         }
     }
@@ -2858,6 +2858,26 @@ void SqliteLibraryRepository::rollbackTransaction()
     }
 }
 
+bool SqliteLibraryRepository::clearSearchRows(const QStringList &resourceIds)
+{
+    // FTS5 does not index resource_id. Clear a batch in one scan per table, within SQLite's bind limit.
+    constexpr qsizetype batchSize = 500;
+    for (qsizetype start = 0; start < resourceIds.size(); start += batchSize) {
+        const qsizetype count = qMin(batchSize, resourceIds.size() - start);
+        const QString parameters = QStringList(count, QStringLiteral("?")).join(',');
+        for (const auto &table : {QStringLiteral("anchor_fts"), QStringLiteral("resource_fts")}) {
+            QSqlQuery rows(database_);
+            rows.prepare(QStringLiteral("DELETE FROM %1 WHERE resource_id IN (%2)").arg(table, parameters));
+            for (qsizetype i = 0; i < count; ++i) rows.addBindValue(resourceIds.at(start + i));
+            if (!rows.exec()) {
+                setLastError(rows.lastError().text());
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool SqliteLibraryRepository::deleteResourcePermanently(const QString &resourceIdValue)
 {
     const QString resourceId = resourceIdValue.trimmed();
@@ -2865,15 +2885,7 @@ bool SqliteLibraryRepository::deleteResourcePermanently(const QString &resourceI
         setLastError(QStringLiteral("Resource id is required"));
         return false;
     }
-    for (const QString &table : {QStringLiteral("anchor_fts"), QStringLiteral("resource_fts")}) {
-        QSqlQuery deleteIndex(database_);
-        deleteIndex.prepare(QStringLiteral("DELETE FROM %1 WHERE resource_id = ?").arg(table));
-        deleteIndex.addBindValue(resourceId);
-        if (!deleteIndex.exec()) {
-            setLastError(deleteIndex.lastError().text());
-            return false;
-        }
-    }
+    if (!clearSearchRows({resourceId})) return false;
     QSqlQuery query(database_);
     query.prepare(QStringLiteral("DELETE FROM resources WHERE id = ?"));
     query.addBindValue(resourceId);
@@ -2938,9 +2950,18 @@ QList<Resource> SqliteLibraryRepository::allResources(QString *error) const
     return resources;
 }
 
-QList<Resource> SqliteLibraryRepository::readResources(bool includeContent, bool includeDeleted) const
+QList<Resource> SqliteLibraryRepository::allResourcesWithUsage(QHash<QString, ResourceUsage> &usage, QString *error) const
+{
+    auto resources = readResources(true, true, &usage);
+    if (error) *error = lastError_;
+    return resources;
+}
+
+QList<Resource> SqliteLibraryRepository::readResources(bool includeContent, bool includeDeleted,
+                                                       QHash<QString, ResourceUsage> *usage) const
 {
     lastError_.clear();
+    if (usage) usage->clear();
     QSqlQuery parents(database_);
     parents.setForwardOnly(true);
     const QString parentFilter = includeDeleted ? QString() : QStringLiteral(" WHERE deleted = 0");
@@ -2965,6 +2986,9 @@ QList<Resource> SqliteLibraryRepository::readResources(bool includeContent, bool
     };
     const QString childFilter = includeDeleted ? QString()
         : QStringLiteral(" WHERE resource_id IN (SELECT id FROM resources WHERE deleted = 0)");
+    QHash<QString, ResourceUsage> usages;
+    if (usage && !read(QStringLiteral("SELECT resource_id, open_count, last_opened_at, pinned FROM resource_usage") + childFilter,
+                       [&] { const auto item = hydrateResourceUsage(rows); usages.insert(item.resourceId, item); })) return {};
     if (!read(QStringLiteral("SELECT resource_id, alias FROM resource_aliases%1 ORDER BY resource_id, lower(alias)").arg(childFilter),
               [&] { aliases[rows.value(0).toString()].append(rows.value(1).toString()); })
         || !read(QStringLiteral("SELECT resource_id, tag FROM resource_tags%1 ORDER BY resource_id, lower(tag)").arg(childFilter),
@@ -2992,6 +3016,7 @@ QList<Resource> SqliteLibraryRepository::readResources(bool includeContent, bool
         return {};
     }
     std::sort(resources.begin(), resources.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
+    if (usage) *usage = std::move(usages);
     return resources;
 }
 

@@ -2196,6 +2196,13 @@ PdfSourceFingerprint fingerprintPdfSource(const QString &sourceFilePath,
         if (read == 0) break;
         hash.addData(QByteArrayView(buffer.constData(), read));
     }
+    const QFileInfo after(file.fileName());
+    if (file.pos() != result.size || after.size() != result.size
+        || after.lastModified().toMSecsSinceEpoch() != result.modifiedMilliseconds
+        || normalizedSourcePath(after) != result.normalizedPath) {
+        result.error = QStringLiteral("Source PDF changed while reading: %1").arg(sourceFilePath);
+        return result;
+    }
     result.sha256 = hash.result();
     return result;
 }

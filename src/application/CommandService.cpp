@@ -21,6 +21,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace Pinloom {
 namespace {
@@ -35,6 +36,12 @@ QString digest(const QJsonValue &value)
     const QByteArray data = value.isArray() ? QJsonDocument(value.toArray()).toJson(QJsonDocument::Compact)
                                           : QJsonDocument(value.toObject()).toJson(QJsonDocument::Compact);
     return QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+}
+QString resourceVersionWithPin(const Resource &resource, bool pinned)
+{
+    auto object = resourceArchiveJson(resource);
+    object.insert("pinned", pinned);
+    return digest(object);
 }
 QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
 QStringList strings(const QJsonValue &value)
@@ -182,18 +189,41 @@ QJsonObject versioned(QJsonObject object)
 {
     object.insert("version", digest(object)); return object;
 }
+struct LibrarySnapshot {
+    QList<Resource> resources;
+    QHash<QString, ResourceUsage> usages;
+    QList<Clip> clips;
+
+    LibrarySnapshot(ILibraryRepository &source, QList<Clip> saved) : clips(std::move(saved))
+    {
+        QString error;
+        resources = source.allResourcesWithUsage(usages, &error);
+        if (!error.isEmpty()) fail("storage_error", error, 6);
+    }
+
+    QString version() const
+    {
+        QJsonArray values;
+        for (const auto &resource : resources)
+            values.append(resourceVersionWithPin(resource, usages.value(resource.id).pinned));
+        auto sortedClips = clips;
+        std::sort(sortedClips.begin(), sortedClips.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
+        for (const auto &clip : std::as_const(sortedClips)) values.append(clipCommandJson(clip));
+        return digest(values);
+    }
+};
 struct PreviewLibrary {
     SharedInMemoryGlobalIdentityRegistry identities = createInMemoryGlobalIdentityRegistry();
     InMemoryLibraryRepository library{identities};
     InMemoryClipRepository clips{identities};
     PersistentClipService persistent{clips};
-    PreviewLibrary(ILibraryRepository &source, const QList<Clip> &saved)
+    PreviewLibrary(ILibraryRepository &source, const QList<Clip> &saved) : PreviewLibrary(LibrarySnapshot(source, saved)) {}
+    explicit PreviewLibrary(const LibrarySnapshot &snapshot)
     {
-        const auto snapshot = source.allResources();
-        if (!library.applyBatch({snapshot})) fail("storage_error", library.lastError(), 6);
-        for (const auto &item : snapshot)
-            if (const auto usage = source.resourceUsage(item.id)) library.setResourcePinned(item.id, usage->pinned);
-        for (const auto &clip : saved) {
+        if (!library.applyBatch({snapshot.resources})) fail("storage_error", library.lastError(), 6);
+        for (auto it = snapshot.usages.cbegin(); it != snapshot.usages.cend(); ++it)
+            library.setResourcePinned(it.key(), it->pinned);
+        for (const auto &clip : snapshot.clips) {
             if (clip.state == ClipState::Temporary) continue;
             if (!clips.upsertPersistentClip(clip)) fail("identity_conflict", clips.lastError(), 4);
         }
@@ -297,21 +327,11 @@ CommandService::CommandService(ILibraryRepository &library, SqliteClipRepository
 
 QString CommandService::resourceVersion(const Resource &resource) const
 {
-    auto object = resourceArchiveJson(resource);
-    object.insert("pinned", library_.resourceUsage(resource.id).value_or(ResourceUsage{}).pinned);
-    return digest(object);
+    return resourceVersionWithPin(resource, library_.resourceUsage(resource.id).value_or(ResourceUsage{}).pinned);
 }
 QString CommandService::libraryVersion() const
 {
-    QJsonArray values;
-    QString readError;
-    const auto snapshot = library_.allResources(&readError);
-    if (!readError.isEmpty()) fail("storage_error", readError, 6);
-    for (const auto &resource : snapshot) values.append(resourceVersion(resource));
-    auto clips = clips_.clips();
-    std::sort(clips.begin(), clips.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
-    for (const auto &clip : clips) values.append(clipCommandJson(clip));
-    return digest(values);
+    return LibrarySnapshot(library_, clips_.clips()).version();
 }
 
 void CommandService::reportOpenResult(const QString &operationId, const QJsonObject &result)
@@ -709,15 +729,17 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
             if (!dry) checkResult(AnchorLibraryArchiveService(library_).exportJson(path));
             return {{"path", path}, {"version", libraryVersion()}, {"format", "pinloom-anchor-library"}};
         }
-        precondition(p, libraryVersion());
+        const LibrarySnapshot snapshot(library_, clips_.clips());
+        const auto originalVersion = snapshot.version();
+        precondition(p, originalVersion);
         if (!QFileInfo(path).isFile()) fail("not_found", "Archive file was not found", 3);
         if (QFileInfo(path).size() > CommandMaxArchiveBytes) fail("input_limit", "Archive exceeds 16 MiB");
-        PreviewLibrary preview(library_, clips_.clips());
+        PreviewLibrary preview(snapshot);
         const auto mode = p["mode"].toString() == "replace" ? AnchorLibraryImportMode::Replace : AnchorLibraryImportMode::Merge;
         const auto planned = AnchorLibraryArchiveService(preview.library).importJson(path, mode);
         checkResult(planned);
         if (!dry) checkResult(AnchorLibraryArchiveService(library_).importJson(path, mode));
-        return {{"affectedCount", planned.affectedCount}, {"version", libraryVersion()}, {"path", path}};
+        return {{"affectedCount", planned.affectedCount}, {"version", dry ? originalVersion : libraryVersion()}, {"path", path}};
     }
     fail("unknown_method", "Command is not implemented");
     return {};

@@ -21,6 +21,19 @@ QList<Resource> ILibraryRepository::allResources(QString *error) const
     return resources;
 }
 
+QList<Resource> ILibraryRepository::allResourcesWithUsage(QHash<QString, ResourceUsage> &usage, QString *error) const
+{
+    usage.clear();
+    QString readError;
+    const auto resources = allResources(&readError);
+    if (error) *error = readError;
+    if (!readError.isEmpty()) return {};
+    for (const auto &resource : resources) {
+        if (const auto item = resourceUsage(resource.id)) usage.insert(resource.id, *item);
+    }
+    return resources;
+}
+
 std::optional<bool> ILibraryRepository::containsAnchorId(const QString &id) const
 {
     for (const auto &resource : allResources())

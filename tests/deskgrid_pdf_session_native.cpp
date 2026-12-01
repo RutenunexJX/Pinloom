@@ -1,4 +1,5 @@
 #include "pinloom/core/SqliteLibraryRepository.h"
+#include "pinloom/core/AnchorLibraryManagement.h"
 
 #include <QApplication>
 #include <QCryptographicHash>
@@ -212,30 +213,57 @@ int pageOf(HWND frame, const QString &file) {
     return static_cast<int>(p);
 }
 
-void test(const QString &reader, const QString &directory) {
+void test(const QString &reader, const QString &directory, bool relinkOnly) {
     check(QGuiApplication::platformName() == "windows", "Run with QT_QPA_PLATFORM=windows");
     checkVersion(reader);
     const QDir dir(directory);
+    const auto source = dir.filePath("captured six pages.pdf");
     const auto file = dir.filePath("six pages ü.pdf");
-    writePdf(file);
+    writePdf(source);
+    check(QFile::copy(source,file), "Cannot copy the captured PDF");
+    {
+        QFile moved(file);
+        check(moved.open(QIODevice::ReadWrite) && moved.setFileTime(QFileInfo(source).lastModified().addSecs(120),
+            QFileDevice::FileModificationTime), "Cannot set a distinct replacement timestamp");
+    }
     const auto original = QCryptographicHash::hash(bytes(file), QCryptographicHash::Sha256);
     const auto library = dir.filePath("test library");
     Pinloom::SqliteLibraryRepository db;
     check(db.open(QDir(library).filePath("pinloom.sqlite3")) && db.initialize(), db.lastError());
     Pinloom::Resource resource;
-    resource.id = uuid(); resource.title = "Fixture"; resource.location = file; resource.kind = Pinloom::ResourceKind::Pdf;
+    resource.id = uuid(); resource.title = "Fixture"; resource.location = source; resource.kind = Pinloom::ResourceKind::Pdf;
     const QJsonArray region{40,80,250,120};
-    auto rect = anchor(file, "region", {{"type","sumatrapdf.rect"},{"version",3},{"page",2},{"rect",region},
-        {"unit","pt"},{"coordinateSpace","page-top-left"},{"document",stamp(file)}});
-    auto page = anchor(file, "page", {{"type","pdf.page"},{"page",5},{"zoom",110}});
+    auto rect = anchor(source, "region", {{"type","sumatrapdf.rect"},{"version",3},{"page",2},{"rect",region},
+        {"unit","pt"},{"coordinateSpace","page-top-left"},{"document",stamp(source)}});
+    auto page = anchor(source, "page", {{"type","pdf.page"},{"page",5},{"zoom",110}});
     resource.anchors = {rect,page};
     check(db.upsertResource(resource), db.lastError());
+    const auto linked = Pinloom::AnchorLibraryManagementService(db).relinkResources({resource.id}, file);
+    check(linked.success, linked.message);
+    resource = db.findResource(resource.id).value();
+    check(resource.location == file && QFileInfo(file).lastModified() != QFileInfo(source).lastModified(), "PDF relink was not persisted");
+    logRecord("pdf-relinked", {{"source",stamp(source)},{"replacement",stamp(file)},{"anchorId",rect.id}});
     auto locator = [&](const Pinloom::Anchor &a){return QJsonObject{{"library",library},{"anchorId",a.id}};};
     QWidget window;
     window.setWindowTitle("Pinloom PDF node verification");
     window.resize(820, 640);
     window.show();
     HWND surface = reinterpret_cast<HWND>(window.winId());
+    if (relinkOnly) {
+        for (const QString &run : {QStringLiteral("open"), QStringLiteral("reopen")}) {
+            Guest guest(run);
+            guest.start(reader, file, locator(rect));
+            guest.ready(surface);
+            const auto view = guest.op("activate", "activated");
+            check(toolbarPage(guest.frame) == 2 && view["selectionPage"] == 2
+                  && view["selectionCount"].toInt() == 1 && view["rect"].toArray() == region,
+                  run + " did not restore the relinked PDF rectangle on page 2");
+            guest.op("release", "released");
+            guest.finished();
+        }
+        logRecord("complete", {{"pdf", file}, {"anchorId", rect.id}, {"page", 2}, {"rect", region}});
+        return;
+    }
     QWidget second(nullptr, Qt::FramelessWindowHint);
     second.resize(100, 30); // The DeskGrid stack keeps its native surface hidden until ready.
     HWND other = reinterpret_cast<HWND>(second.winId());
@@ -414,13 +442,18 @@ void test(const QString &reader, const QString &directory) {
 
 int main(int argc, char **argv) {
     QApplication app(argc,argv);
-    if (app.arguments().size()!=3) { qCritical("Usage: pinloom_deskgrid_pdf_native_test <paired-reader.exe> <evidence-directory>"); return 2; }
+    const auto args = app.arguments();
+    const bool relinkOnly = args.size() == 4 && args[3] == "--relink-only";
+    if (args.size() != 3 && !relinkOnly) {
+        qCritical("Usage: pinloom_deskgrid_pdf_native_test <paired-reader.exe> <evidence-directory> [--relink-only]");
+        return 2;
+    }
     QDir().mkpath(app.arguments()[2]);
     QTemporaryDir run(QDir(app.arguments()[2]).filePath("run-XXXXXX")); run.setAutoRemove(false);
     evidence.setFileName(QDir(run.path()).filePath("events.jsonl"));
     if (!run.isValid() || !evidence.open(QIODevice::WriteOnly)) return 2;
     qInfo().noquote()<<evidence.fileName();
-    try { test(QFileInfo(app.arguments()[1]).absoluteFilePath(),run.path()); }
+    try { test(QFileInfo(args[1]).absoluteFilePath(),run.path(),relinkOnly); }
     catch (const std::exception &e) { logRecord("FAILED",{{"reason",e.what()}}); qCritical("%s",e.what()); return 1; }
     return 0;
 }

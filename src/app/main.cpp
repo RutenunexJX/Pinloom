@@ -1106,8 +1106,9 @@ int main(int argc, char *argv[])
         pendingClipInsertionTarget.reset();
         if (!clipLibraryWindow) {
             clipLibraryWindow = std::make_unique<Pinloom::ClipLibraryWindow>(clipLibraryOptions);
+        } else {
+            clipLibraryWindow->refresh();
         }
-        clipLibraryWindow->refresh();
         if (clipLibraryWindow->isMinimized()) {
             clipLibraryWindow->showNormal();
         } else {
@@ -1128,8 +1129,9 @@ int main(int argc, char *argv[])
                                            &window](QString *status) {
         if (!anchorLibraryWindow) {
             anchorLibraryWindow = std::make_unique<Pinloom::AnchorLibraryWindow>(anchorLibraryOptions);
+        } else {
+            anchorLibraryWindow->refreshLibrary();
         }
-        anchorLibraryWindow->refreshLibrary();
         if (anchorLibraryWindow->isMinimized()) {
             anchorLibraryWindow->showNormal();
         } else {
