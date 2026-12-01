@@ -64,7 +64,7 @@ foreach ($entry in $readerMetadata.files.PSObject.Properties) {
 foreach ($name in @('SumatraPDF.exe', 'source/SumatraPDF-source.zip', 'source/pinloom-customization.patch', 'source/Compile-Reader.ps1', 'licenses/COPYING', 'licenses/mupdf/COPYING')) {
     if (-not $readerMetadata.files.PSObject.Properties[$name]) { throw "Missing managed reader payload: $name" }
 }
-foreach ($name in @('Build-DeskGridReader.ps1', 'reader-profile.patch', 'deskgrid/PinloomDeskGrid.cpp', 'deskgrid/PinloomDeskGrid.h', 'deskgrid/reader-hooks.patch')) {
+foreach ($name in @('Build-DeskGridReader.ps1', 'reader-profile.patch', 'reader-search.patch', 'deskgrid/PinloomDeskGrid.cpp', 'deskgrid/PinloomDeskGrid.h', 'deskgrid/reader-hooks.patch')) {
     $sourceHash = (Get-FileHash -LiteralPath (Join-Path $repositoryRoot "integrations/sumatra/$name") -Algorithm SHA256).Hash
     if ($readerMetadata.files."source/$name" -ne $sourceHash) { throw "Mismatched reader build input: $name" }
 }

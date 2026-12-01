@@ -328,10 +328,18 @@ QList<ClipSearchResult> searchClips(const QList<Clip> &clips,
     }
 
     QList<Candidate> candidates;
+    QStringList requiredKeys;
+    for (const auto &tag : options.requiredTags) requiredKeys.append(normalizedGlobalIdentity(tag));
     for (const Clip &clip : clips) {
         if (clip.kind != ClipKind::Text) {
             continue;
         }
+        const auto hasTag = [&clip](const QString &key) {
+            return std::any_of(clip.tags.cbegin(), clip.tags.cend(), [&key](const QString &tag) {
+                return normalizedGlobalIdentity(tag) == key;
+            });
+        };
+        if (!std::all_of(requiredKeys.cbegin(), requiredKeys.cend(), hasTag)) continue;
 
         if (emptyQuery) {
             if (!isIncludedEmptyQueryState(clip.state, options)) {
@@ -435,10 +443,11 @@ ClipSearchService::ClipSearchService(SqliteClipRepository &repository)
                             candidate.includeSaved = options.includeSaved;
                             candidate.includeTemporary = options.includeTemporary;
                             candidate.includeDeleted = options.includeDeleted;
+                            candidate.requiredTags = options.requiredTags;
                             if (candidate.identityOnly) {
                                 const ClipIdentityQuery parsed = parseClipIdentityQuery(query);
                                 candidate.text = parsed.nameOrAlias;
-                                candidate.requiredTag = parsed.requiredTag;
+                                if (!parsed.requiredTag.isEmpty()) candidate.requiredTags.append(parsed.requiredTag);
                                 candidate.emptyQuery = parsed.isEmpty();
                             } else {
                                 QString normalized = normalizedSearchText(query);

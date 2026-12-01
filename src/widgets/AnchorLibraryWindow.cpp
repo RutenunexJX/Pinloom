@@ -1862,8 +1862,7 @@ void AnchorLibraryWindow::applyFilter()
     const QSignalBlocker selectionSignals(fileTable_->selectionModel());
     fileTable_->setUpdatesEnabled(false);
     const QList<FileViewData> visible = sortedVisibleFiles();
-    fileTable_->setRowCount(visible.size());
-    for (int row = 0; row < visible.size(); ++row) {
+    fileTable_->populateRows(visible.size(), [&](int row) {
         const FileViewData &view = visible.at(row);
         const AnchorLibraryFile *file = view.file;
         const QString &key = view.key;
@@ -1919,7 +1918,7 @@ void AnchorLibraryWindow::applyFilter()
         openedItem->setFlags(openedItem->flags() & ~Qt::ItemIsEditable);
         applyFileInlineCellState(row, FileAliasesColumn, key);
         applyFileInlineCellState(row, FileTagsColumn, key);
-    }
+    });
     populatingFileTable_ = false;
     QItemSelection retainedSelection;
     int retainedCurrentRow = -1;
@@ -1977,55 +1976,52 @@ void AnchorLibraryWindow::populateSelectedFileAnchors()
     const int horizontalScroll = anchorTable_->horizontalScrollBar()->value();
     const AnchorLibraryFile *file = selectedFile();
     const QList<AnchorViewData> anchors = file ? sortedAnchors(scopedAnchors(*file)) : QList<AnchorViewData>{};
-    anchorTable_->setRowCount(anchors.size());
-    if (file) {
-        for (int row = 0; row < anchors.size(); ++row) {
-            const AnchorViewData &view = anchors.at(row);
-            const AnchorLibraryAnchor &entry = view.entry;
-            auto *name = anchorTable_->updateItem(row, AnchorNameColumn, view.name);
-            name->setData(AnchorIdentityRole, view.identity);
-            name->setData(ResourceIdRole, entry.resourceId);
-            name->setFlags(name->flags() & ~Qt::ItemIsEditable);
-            const QString key = inlineAnchorKey(entry.resourceId, view.identity);
-            const auto pending = pendingInlineEdits_.constFind(key);
-            const QString aliases = pending != pendingInlineEdits_.constEnd() && pending->aliasesDirty
-                ? pending->aliases.join(QLatin1Char(','))
-                : view.aliases;
-            const QStringList tags = pending != pendingInlineEdits_.constEnd() && pending->tagsDirty
-                ? pending->tags
-                : entry.anchor.tags;
-            auto *aliasesItem = anchorTable_->updateItem(row, AnchorAliasesColumn, aliases);
-            aliasesItem->setData(AnchorIdentityRole, anchorIdentityKey(entry.anchor));
-            aliasesItem->setData(ResourceIdRole, entry.resourceId);
-            aliasesItem->setFlags(isTrashVisible() ? aliasesItem->flags() & ~Qt::ItemIsEditable
-                                               : aliasesItem->flags() | Qt::ItemIsEditable);
-            auto *tagsItem = anchorTable_->updateItem(row, AnchorTagsColumn, tags.join(QStringLiteral(", ")));
-            tagsItem->setData(TagValuesRole, tags);
-            tagsItem->setToolTip(tags.join(QStringLiteral(", ")));
-            tagsItem->setFlags(tagsItem->flags() & ~Qt::ItemIsEditable);
-            auto *typeItem = anchorTable_->updateItem(row, AnchorTypeColumn, view.type);
-            typeItem->setToolTip(anchorLocatorSummary(entry.anchor));
-            typeItem->setFlags(typeItem->flags() & ~Qt::ItemIsEditable);
-            const QDateTime &updated = view.updated;
-            auto *updatedItem = anchorTable_->updateItem(row, AnchorUpdatedColumn, updated.isValid() ? QLocale().toString(updated.toLocalTime(), QLocale::ShortFormat) : QString());
-            updatedItem->setData(SortValueRole, updated);
-            updatedItem->setFlags(updatedItem->flags() & ~Qt::ItemIsEditable);
-            auto *opens = anchorTable_->updateItem(row, AnchorOpenCountColumn, entry.usage.openCount);
-            opens->setFlags(opens->flags() & ~Qt::ItemIsEditable);
-            auto *opened = anchorTable_->updateItem(row, AnchorLastOpenedColumn, entry.usage.lastOpenedAt.isValid() ? QLocale().toString(entry.usage.lastOpenedAt.toLocalTime(), QLocale::ShortFormat) : QString());
-            opened->setData(SortValueRole, entry.usage.lastOpenedAt);
-            opened->setFlags(opened->flags() & ~Qt::ItemIsEditable);
-            QString validity = tr("Unknown");
-            if (options_.managementService) {
-                const AnchorValidationResult result = options_.managementService->validateAnchor(file->resource, entry.anchor);
-                validity = result.valid ? tr("Valid") : tr("Invalid");
-            }
-            auto *validityItem = anchorTable_->updateItem(row, AnchorValidityColumn, validity);
-            validityItem->setFlags(validityItem->flags() & ~Qt::ItemIsEditable);
-            applyInlineCellState(row, AnchorAliasesColumn, key);
-            applyInlineCellState(row, AnchorTagsColumn, key);
+    anchorTable_->populateRows(anchors.size(), [&](int row) {
+        const AnchorViewData &view = anchors.at(row);
+        const AnchorLibraryAnchor &entry = view.entry;
+        auto *name = anchorTable_->updateItem(row, AnchorNameColumn, view.name);
+        name->setData(AnchorIdentityRole, view.identity);
+        name->setData(ResourceIdRole, entry.resourceId);
+        name->setFlags(name->flags() & ~Qt::ItemIsEditable);
+        const QString key = inlineAnchorKey(entry.resourceId, view.identity);
+        const auto pending = pendingInlineEdits_.constFind(key);
+        const QString aliases = pending != pendingInlineEdits_.constEnd() && pending->aliasesDirty
+            ? pending->aliases.join(QLatin1Char(','))
+            : view.aliases;
+        const QStringList tags = pending != pendingInlineEdits_.constEnd() && pending->tagsDirty
+            ? pending->tags
+            : entry.anchor.tags;
+        auto *aliasesItem = anchorTable_->updateItem(row, AnchorAliasesColumn, aliases);
+        aliasesItem->setData(AnchorIdentityRole, anchorIdentityKey(entry.anchor));
+        aliasesItem->setData(ResourceIdRole, entry.resourceId);
+        aliasesItem->setFlags(isTrashVisible() ? aliasesItem->flags() & ~Qt::ItemIsEditable
+                                           : aliasesItem->flags() | Qt::ItemIsEditable);
+        auto *tagsItem = anchorTable_->updateItem(row, AnchorTagsColumn, tags.join(QStringLiteral(", ")));
+        tagsItem->setData(TagValuesRole, tags);
+        tagsItem->setToolTip(tags.join(QStringLiteral(", ")));
+        tagsItem->setFlags(tagsItem->flags() & ~Qt::ItemIsEditable);
+        auto *typeItem = anchorTable_->updateItem(row, AnchorTypeColumn, view.type);
+        typeItem->setToolTip(anchorLocatorSummary(entry.anchor));
+        typeItem->setFlags(typeItem->flags() & ~Qt::ItemIsEditable);
+        const QDateTime &updated = view.updated;
+        auto *updatedItem = anchorTable_->updateItem(row, AnchorUpdatedColumn, updated.isValid() ? QLocale().toString(updated.toLocalTime(), QLocale::ShortFormat) : QString());
+        updatedItem->setData(SortValueRole, updated);
+        updatedItem->setFlags(updatedItem->flags() & ~Qt::ItemIsEditable);
+        auto *opens = anchorTable_->updateItem(row, AnchorOpenCountColumn, entry.usage.openCount);
+        opens->setFlags(opens->flags() & ~Qt::ItemIsEditable);
+        auto *opened = anchorTable_->updateItem(row, AnchorLastOpenedColumn, entry.usage.lastOpenedAt.isValid() ? QLocale().toString(entry.usage.lastOpenedAt.toLocalTime(), QLocale::ShortFormat) : QString());
+        opened->setData(SortValueRole, entry.usage.lastOpenedAt);
+        opened->setFlags(opened->flags() & ~Qt::ItemIsEditable);
+        QString validity = tr("Unknown");
+        if (options_.managementService) {
+            const AnchorValidationResult result = options_.managementService->validateAnchor(file->resource, entry.anchor);
+            validity = result.valid ? tr("Valid") : tr("Invalid");
         }
-    }
+        auto *validityItem = anchorTable_->updateItem(row, AnchorValidityColumn, validity);
+        validityItem->setFlags(validityItem->flags() & ~Qt::ItemIsEditable);
+        applyInlineCellState(row, AnchorAliasesColumn, key);
+        applyInlineCellState(row, AnchorTagsColumn, key);
+    });
     QItemSelection retainedSelection;
     int retainedCurrentRow = -1;
     int firstSelectedRow = -1;

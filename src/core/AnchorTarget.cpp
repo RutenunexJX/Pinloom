@@ -9,9 +9,7 @@ namespace {
 
 QString comparableTarget(QString target)
 {
-    target = target.trimmed();
-    const QUrl url(target);
-    if (url.isValid() && url.isLocalFile()) target = url.toLocalFile();
+    target = localPathFromAnchorTarget(target);
     if (!target.contains(QStringLiteral("://"))) {
         target = QDir::cleanPath(QDir::fromNativeSeparators(target));
 #ifdef Q_OS_WIN
@@ -38,6 +36,7 @@ bool ResolvedAnchorTarget::isOverride() const
 QString localPathFromAnchorTarget(const QString &target)
 {
     const QString trimmed = target.trimmed();
+    if (QDir::isAbsolutePath(trimmed)) return trimmed;
     const QUrl url(trimmed);
     return url.isValid() && url.isLocalFile() ? url.toLocalFile() : trimmed;
 }

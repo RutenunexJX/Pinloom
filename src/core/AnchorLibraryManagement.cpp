@@ -951,7 +951,7 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::renameTag(const QSt
     if (oldTag.isEmpty() || newTag.isEmpty()) {
         return failedResult(QStringLiteral("Old and new tag names are required"));
     }
-    QList<Resource> originals = allResources(true);
+    QList<Resource> originals = repository_.allResources();
     QList<Resource> updates = originals;
     int affected = 0;
     const QDateTime updatedAt = QDateTime::currentDateTimeUtc();
@@ -986,7 +986,7 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::deleteTag(const QSt
     if (tag.isEmpty()) {
         return failedResult(QStringLiteral("Tag name is required"));
     }
-    QList<Resource> originals = allResources(true);
+    QList<Resource> originals = repository_.allResources();
     QList<Resource> updates = originals;
     int affected = 0;
     const QDateTime updatedAt = QDateTime::currentDateTimeUtc();
@@ -1081,7 +1081,7 @@ AnchorValidationResult AnchorLibraryManagementService::validateAnchor(const Reso
 AnchorLibraryIntegrityReport AnchorLibraryManagementService::inspectIntegrity() const
 {
     AnchorLibraryIntegrityReport report;
-    const QList<Resource> resources = allResources(false);
+    const QList<Resource> resources = activeResourceMetadata();
     QHash<QString, QList<Resource>> resourcesByPath;
     for (const Resource &resource : resources) {
         if (resource.deleted) {
@@ -1162,7 +1162,7 @@ AnchorLibraryIntegrityReport AnchorLibraryManagementService::inspectIntegrity() 
 QList<AnchorLibraryTagSummary> AnchorLibraryManagementService::tagSummary() const
 {
     QHash<QString, AnchorLibraryTagSummary> summaries;
-    for (const Resource &resource : allResources(false)) {
+    for (const Resource &resource : activeResourceMetadata()) {
         if (resource.deleted) {
             continue;
         }
@@ -1275,20 +1275,16 @@ AnchorLibraryOperationResult AnchorLibraryManagementService::applyManagedMutatio
     return {true, affectedCount, 0, message};
 }
 
-QList<Resource> AnchorLibraryManagementService::allResources(bool includeDeleted) const
+QList<Resource> AnchorLibraryManagementService::activeResourceMetadata() const
 {
     SearchQuery query;
     query.limit = 0;
-    query.includeDeleted = includeDeleted;
     QList<Resource> resources;
     QSet<QString> seen;
-    for (const SearchResult &result : repository_.search(query)) {
-        if (seen.contains(result.resource.id)) {
-            continue;
-        }
-        seen.insert(result.resource.id);
-        const auto resource = repository_.findResource(result.resource.id);
-        if (resource) resources.append(*resource);
+    for (const auto &hit : repository_.search(query)) {
+        if (seen.contains(hit.resource.id)) continue;
+        seen.insert(hit.resource.id);
+        resources.append(hit.resource);
     }
     return resources;
 }

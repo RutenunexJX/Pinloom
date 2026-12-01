@@ -78,6 +78,7 @@
 #include <QTimer>
 #include <QToolTip>
 #include <QUrl>
+#include <QUuid>
 #include <algorithm>
 #include <functional>
 #include <memory>
@@ -456,12 +457,10 @@ int main(int argc, char *argv[])
         return QStringLiteral("Saved text");
     };
     const auto availableClipTags = [&clipHost]() {
+        if (clipHost && clipHost->sqliteRepository()) return clipHost->sqliteRepository()->activeTags();
         QStringList tags;
-        const QList<Pinloom::Clip> clips = clipHost && clipHost->sqliteRepository()
-            ? clipHost->sqliteRepository()->clips()
-            : (clipHost && clipHost->inMemoryRepository()
-                   ? clipHost->inMemoryRepository()->clips()
-                   : QList<Pinloom::Clip>{});
+        const auto clips = clipHost && clipHost->inMemoryRepository()
+            ? clipHost->inMemoryRepository()->clips() : QList<Pinloom::Clip>{};
         for (const Pinloom::Clip &clip : clips) {
             if (clip.state == Pinloom::ClipState::Deleted) {
                 continue;
@@ -824,11 +823,12 @@ int main(int argc, char *argv[])
         Pinloom::SearchQuery query;
         query.limit = 0;
         query.includeDeleted = true;
+        const auto anchorUsage = repository.allAnchorUsage();
         for (const Pinloom::SearchResult &result : repository.search(query)) {
             Pinloom::AnchorLibraryFile file;
             file.resource = result.resource;
-            file.usage = repository.resourceUsage(result.resource.id)
-                             .value_or(Pinloom::ResourceUsage{result.resource.id});
+            file.usage = result.resourceUsage.value_or(Pinloom::ResourceUsage{result.resource.id});
+            const auto usages = anchorUsage.value(result.resource.id);
             for (const Pinloom::Anchor &anchor : result.resource.anchors) {
                 if (!Pinloom::isValidAnchorLibraryAnchor(anchor)) {
                     continue;
@@ -837,8 +837,7 @@ int main(int argc, char *argv[])
                 entry.resourceId = result.resource.id;
                 entry.anchor = anchor;
                 entry.resourceDeleted = result.resource.deleted;
-                entry.usage = repository.anchorUsage(result.resource.id, anchor)
-                                  .value_or(Pinloom::AnchorUsage{result.resource.id});
+                entry.usage = usages.value(Pinloom::anchorIdentityKey(anchor), Pinloom::AnchorUsage{result.resource.id});
                 file.anchors.append(entry);
             }
             if (Pinloom::shouldProvideAnchorLibraryResource(file.resource, file.usage)) {
@@ -2331,10 +2330,10 @@ int main(int argc, char *argv[])
         return resolveHostDocument(identity);
     };
     hostCallbacks.open = openHostIdentity;
-    hostCallbacks.openAsync = [resolveHostDocument, openHostIdentity, &openService, &app](
+    hostCallbacks.openAsync = [resolveHostDocument, openHostIdentity, activateOpenTarget, &openService, &app](
         const Pinloom::PinloomHostIdentity &identity, Pinloom::PinloomHostBridgeCallbacks::OpenCompletion completed) {
         const auto document = resolveHostDocument(identity);
-        const auto target = document ? Pinloom::openTargetFromEntry(document->entry) : Pinloom::PinloomOpenTarget{};
+        auto target = document ? Pinloom::openTargetFromEntry(document->entry) : Pinloom::PinloomOpenTarget{};
         const bool nativePdf = target.anchor && target.anchor->locatorType == QStringLiteral("sumatrapdf.rect")
             && QJsonDocument::fromJson(target.anchor->locatorJson.toUtf8()).object().value(QStringLiteral("version")).toInt() == 3;
         if (!nativePdf || !document || document->entry.deleted) {
@@ -2350,14 +2349,16 @@ int main(int argc, char *argv[])
             context->deleteLater();
             completed(opened, verified, message);
         };
+        target.operationId = QUuid::createUuid().toString(QUuid::WithoutBraces);
         QObject::connect(&openService, &Pinloom::PinloomOpenService::navigationCompleted, context,
-            [finish, target](const QString &resourceId, const QString &anchorId, const QString &state, bool verified, const QString &message) {
-                if (resourceId == target.resourceId && anchorId == target.anchor->id)
+            [finish, expected = target.operationId](const QString &, const QString &, const QString &state,
+                                                    bool verified, const QString &message, const QString &operationId) {
+                if (operationId == expected)
                     finish(state == QStringLiteral("located") && verified, verified, message);
             });
         QTimer::singleShot(20000, context, [finish] { finish(false, false, QStringLiteral("The reader did not confirm PDF positioning; retry")); });
         QString status;
-        if (!openHostIdentity(identity, &status)) finish(false, false, status);
+        if (!activateOpenTarget(target, &status)) finish(false, false, status);
     };
     hostCallbacks.createSourceAnchor =
         [&repository](const Pinloom::PinloomSourceAnchorRequest &request,
@@ -2466,23 +2467,26 @@ int main(int argc, char *argv[])
                 {"count", commandPanel->resultCount()}, {"items", hits}});
             return result;
         };
-        callbacks.open = [&](const QString &resourceId, const QString &anchorId) -> QJsonObject {
+        callbacks.open = [&](const QString &resourceId, const QString &anchorId, const QString &operationId) -> QJsonObject {
             Pinloom::PinloomHostIdentity identity; identity.resourceId = resourceId; identity.anchorId = anchorId;
             const auto document = resolveHostDocument(identity);
             if (!document) return {{"state", "failed"}, {"message", "Entry could not be resolved"}};
-            const bool opened = openService.open(Pinloom::openTargetFromEntry(document->entry), &window, true);
+            auto target = Pinloom::openTargetFromEntry(document->entry);
+            target.operationId = operationId;
+            const bool opened = openService.open(target, &window, true);
             return {{"state", !opened ? "failed" : openService.hasPendingOpen() ? "running" : "open_requested"},
                     {"positionVerified", false}, {"message", openService.statusText()}};
         };
-        callbacks.cancelOpen = [&](const QString &resourceId, const QString &anchorId) {
-            return openService.cancelOpen(resourceId, anchorId);
+        callbacks.cancelOpen = [&](const QString &resourceId, const QString &anchorId, const QString &operationId) {
+            return openService.cancelOpen(resourceId, anchorId, operationId);
         };
         callbacks.close = [&] { app.quit(); };
         commandService = std::make_unique<Pinloom::CommandService>(repository, *clipHost->sqliteRepository(),
             *persistentClipService, appDataPath, std::move(callbacks), &app);
         QObject::connect(&openService, &Pinloom::PinloomOpenService::navigationCompleted, commandService.get(),
-            [&](const QString &resourceId, const QString &anchorId, const QString &state, bool verified, const QString &message) {
-                commandService->reportOpenResult(resourceId, anchorId,
+            [&](const QString &, const QString &, const QString &state, bool verified,
+                const QString &message, const QString &operationId) {
+                commandService->reportOpenResult(operationId,
                     {{"state", state}, {"positionVerified", verified}, {"message", message}});
             });
         commandServer = std::make_unique<Pinloom::CommandServer>(*commandService, &app);

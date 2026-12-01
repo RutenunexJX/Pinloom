@@ -180,6 +180,7 @@ private slots:
     void rejectsCanceledTimedOutCrossPageAndChangedSessions();
     void opensAndVerifiesPageWithoutBlockingCaller();
     void newerOpenSupersedesOlderRequest();
+    void searchMayMatchBeyondTheStartingPage();
     void hungNavigationTimesOutWithoutBlockingGui();
     void openServiceRoutesPdfThroughAdapterAndRecordsOnlySuccess();
 };
@@ -404,6 +405,17 @@ void PdfViewerAdapterTest::opensAndVerifiesPageWithoutBlockingCaller()
     QCOMPARE(launches.size(), 1);
     QCOMPARE(launches.first().page, 3);
     QVERIFY(!launches.first().arguments.contains(QStringLiteral("-zoom")));
+}
+
+void PdfViewerAdapterTest::searchMayMatchBeyondTheStartingPage()
+{
+    SumatraPdfCommand command;
+    command.filePath = QString::fromLatin1(PdfPath);
+    command.page = 2;
+    QVERIFY(!sumatraPdfJumpMatches(fileState(4), command));
+    command.searchText = QStringLiteral("search needle");
+    QVERIFY(sumatraPdfJumpMatches(fileState(4), command));
+    QVERIFY(!sumatraPdfJumpMatches(fileState(4, QStringLiteral("other.pdf")), command));
 }
 
 void PdfViewerAdapterTest::newerOpenSupersedesOlderRequest()

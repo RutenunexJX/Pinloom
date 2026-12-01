@@ -1,0 +1,43 @@
+--- a/src/SearchAndDDE.cpp
++++ b/src/SearchAndDDE.cpp
+@@ -770,6 +770,7 @@ static const char* HandleSearchCmd(const char* cmd, bool* ack) {
+             return next;
+         }
+     }
++    HwndSetText(win->hwndFindEdit, term.Get());
+     bool wasModified = true;
+     bool showProgress = true;
+     FindTextOnThread(win, TextSearch::Direction::Forward, term, wasModified, showProgress);
+--- a/src/PinloomCapture.cpp
++++ b/src/PinloomCapture.cpp
+@@ -21,6 +21,8 @@
+ #include "EngineMuPDF.h"
+ #include "DisplayModel.h"
+ #include "TextSelection.h"
++#include "ProgressUpdateUI.h"
++#include "TextSearch.h"
+ #include "SumatraPDF.h"
+ #include "MainWindow.h"
+ #include "WindowTab.h"
+@@ -788,6 +790,21 @@
+             *result=dm->CurrentPageNo();
+         return true;
+     }
++    if (fields.get("/method") == "search-state") {
++        auto file = fields.get("/file");
++        auto text = fields.get("/text");
++        auto dm = receiving ? receiving->AsFixed() : nullptr;
++        auto tab = receiving ? receiving->CurrentTab() : nullptr;
++        if (!dm || !tab || file.empty() || text.empty() || !path::IsSame(tab->filePath, file.c_str())) return true;
++        // FindEndTask clears findThread on the UI thread after it displays the result.
++        if (receiving->findThread) return true;
++        auto search = dm->textSearch;
++        if (!search || !str::Eq(search->lastText, ToWStrTemp(text.c_str()))) return true;
++        const int hitPage = search->GetSearchHitStartPageNo();
++        // A positive page acknowledges the match. -1 means the completed search found no match.
++        *result = dm->ValidPageNo(hitPage) && search->result.len > 0 ? hitPage : -1;
++        return true;
++    }
+     const bool textAnchor=fields.get("/method")=="open-text";
+     if (!textAnchor && fields.get("/method")!="open") return true;
+     auto path=fields.get("/file"); char* end=nullptr;

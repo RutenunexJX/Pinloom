@@ -18,6 +18,7 @@ PersistentClipService::PersistentClipService(InMemoryClipRepository &repository)
                             },
                             [&repository]() { return repository.lastError(); })
 {
+    validatesIdentityOnWrite_ = true;
 }
 
 PersistentClipService::PersistentClipService(SqliteClipRepository &repository)
@@ -31,6 +32,7 @@ PersistentClipService::PersistentClipService(SqliteClipRepository &repository)
                             },
                             [&repository]() { return repository.lastError(); })
 {
+    validatesIdentityOnWrite_ = true;
 }
 
 PersistentClipService::PersistentClipService(ListCallback list,
@@ -70,10 +72,9 @@ bool PersistentClipService::saveClip(Clip clip, QString *error) const
     if (clip.name.trimmed().isEmpty()) {
         clip.name = clip.preview.trimmed();
     }
-    const ClipIdentityValidationResult identity =
-        validateClipIdentity(clips(), clip.id, clip.name, clip.aliases);
-    if (!identity.valid) {
-        return fail(error, identity.error);
+    if (!validatesIdentityOnWrite_) {
+        const auto identity = validateClipIdentity(clips(), clip.id, clip.name, clip.aliases);
+        if (!identity.valid) return fail(error, identity.error);
     }
 
     clip.updatedAt = QDateTime::currentDateTimeUtc();

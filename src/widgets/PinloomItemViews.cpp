@@ -1,5 +1,7 @@
 #include "pinloom/widgets/PinloomItemViews.h"
 #include "pinloom/widgets/PinloomUiControls.h"
+#include <QScopedValueRollback>
+#include <QSignalBlocker>
 
 namespace Pinloom::Ui {
 ListItem::ListItem(const QString &text, List *owner) : QStandardItem(text)
@@ -46,6 +48,21 @@ Table::Table(int rows, int columns, QWidget *parent)
 int Table::rowCount() const { return items_->rowCount(); }
 int Table::columnCount() const { return items_->columnCount(); }
 void Table::setRowCount(int rows) { items_->setRowCount(rows); }
+void Table::populateRows(int rows, const std::function<void(int)> &populate)
+{
+    // Keep structural notifications for the selection model and persistent indexes.
+    items_->setRowCount(rows);
+    if (!rows) return;
+    QSignalBlocker blocker(items_);
+    blocker.unblock();
+    {
+        QScopedValueRollback activeBatch(batchBlocker_, &blocker);
+        for (int row = 0; row < rows; ++row) populate(row);
+    }
+    if (!items_->signalsBlocked()) return;
+    blocker.unblock();
+    emit items_->dataChanged(items_->index(0, 0), items_->index(rows - 1, columnCount() - 1));
+}
 void Table::setColumnCount(int columns) { items_->setColumnCount(columns); }
 void Table::insertRow(int row) { items_->insertRow(row); }
 void Table::removeRow(int row) { items_->removeRow(row); }
@@ -55,12 +72,14 @@ TableItem *Table::updateItem(int row, int column, const QVariant &displayValue)
 {
     auto *cell = item(row, column);
     if (!cell) {
+        if (batchBlocker_) batchBlocker_->reblock();
         cell = new TableItem;
         cell->setData(Qt::DisplayRole, displayValue);
         setItem(row, column, cell);
     } else {
         const QVariant previous = cell->data(Qt::DisplayRole);
         if (previous.metaType() != displayValue.metaType() || previous != displayValue) {
+            if (batchBlocker_) batchBlocker_->reblock();
             cell->setData(Qt::DisplayRole, displayValue);
         }
     }

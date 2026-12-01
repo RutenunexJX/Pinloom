@@ -32,7 +32,6 @@ public:
                                                         int retainedBackupCount = 10) const;
 
 private:
-    QList<Resource> allResources() const;
     QString automaticBackupPath(const QString &directoryPath, const QString &prefix) const;
     QString safetyBackupDirectory(const SqliteLibraryRepository &repository) const;
 

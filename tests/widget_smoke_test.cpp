@@ -6269,6 +6269,21 @@ void WidgetSmokeTest::panelDisplaysAndOpensInboxFileEntries()
         QCOMPARE(fileHandler.openCount, 1);
     }
 
+    const QString folderPath = dir.filePath(QStringLiteral("Marked folder"));
+    QVERIFY(QDir().mkpath(folderPath));
+    request.filePath = folderPath;
+    request.name = QStringLiteral("Folder entry");
+    request.aliases = {QStringLiteral("folder alias")};
+    QVERIFY(saveInboxFile(repository, request).success());
+    PinloomPanel folderPanel(repository);
+    folderPanel.setSearchText(QStringLiteral("folder alias"));
+    QCOMPARE(folderPanel.currentOpenTarget().resourceKind, ResourceKind::Folder);
+    QVERIFY(folderPanel.activateCurrentOpenTarget());
+    QCOMPARE(fileHandler.lastUrl.toLocalFile(), normalizedInboxFilePath(folderPath));
+    QVERIFY(QDir().rmdir(folderPath));
+    QVERIFY(!folderPanel.activateCurrentOpenTarget());
+    QCOMPARE(fileHandler.openCount, 2);
+
     QDesktopServices::unsetUrlHandler(QStringLiteral("file"));
 }
 

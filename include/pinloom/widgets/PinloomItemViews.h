@@ -3,6 +3,8 @@
 #include <QListView>
 #include <QStandardItemModel>
 #include <QTableView>
+#include <functional>
+class QSignalBlocker;
 #ifdef PINLOOM_ENABLE_ELA
 #include "ElaListView.h"
 #include "ElaTableView.h"
@@ -48,6 +50,7 @@ public:
     int rowCount() const;
     int columnCount() const;
     void setRowCount(int rows);
+    void populateRows(int rows, const std::function<void(int)> &populate);
     void setColumnCount(int columns);
     void insertRow(int row);
     void removeRow(int row);
@@ -75,6 +78,7 @@ signals:
     void currentCellChanged(int row, int column, int previousRow, int previousColumn);
 private:
     QStandardItemModel *items_;
+    QSignalBlocker *batchBlocker_ = nullptr;
 };
 
 class List final : public ListBase {

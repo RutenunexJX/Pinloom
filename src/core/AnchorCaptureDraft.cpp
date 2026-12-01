@@ -169,7 +169,7 @@ AnchorCaptureCommitResult AnchorCaptureCommitService::findCapture(const QString 
         return anchorId == "native-capture:" + id
             || QJsonDocument::fromJson(json.toUtf8()).object()["captureReceipt"].toObject()["id"].toString() == id;
     };
-    auto candidates = repository_.anchorLocators();
+    auto candidates = repository_.anchorLocators(id);
     std::stable_sort(candidates.begin(), candidates.end(), [](const auto &a, const auto &b) {
         return a.resourceId < b.resourceId;
     });

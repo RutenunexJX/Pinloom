@@ -593,6 +593,10 @@ void ClipTest::prunesTemporaryHistoryByTtlAndCount()
         return clip.text == QStringLiteral("first");
     }));
 
+    policy.temporaryTtlSeconds = 4;
+    repository.pruneTemporaryHistory(policy, base.addSecs(5));
+    QCOMPARE(repository.temporaryClips().size(), 1);
+    QCOMPARE(repository.temporaryClips().first().text, QStringLiteral("third"));
     repository.pruneTemporaryHistory(policy, base.addSecs(40));
     QVERIFY(repository.temporaryClips().isEmpty());
 }
@@ -896,6 +900,10 @@ void ClipTest::sqlitePrunesTemporaryHistoryPersistently()
             return clip.text == QStringLiteral("first");
         }));
 
+        policy.temporaryTtlSeconds = 4;
+        restarted.pruneTemporaryHistory(policy, base.addSecs(5));
+        QCOMPARE(restarted.temporaryClips().size(), 1);
+        QCOMPARE(restarted.temporaryClips().first().text, QStringLiteral("third"));
         restarted.pruneTemporaryHistory(policy, base.addSecs(40));
         QVERIFY2(restarted.lastError().isEmpty(), qPrintable(restarted.lastError()));
     }

@@ -23,6 +23,7 @@ struct ClipSearchOptions {
     bool emptyQueryReturnsPinnedAndRecent = true;
     int limit = 20;
     ClipSearchMode mode = ClipSearchMode::AllFields;
+    QStringList requiredTags;
 };
 
 struct ClipSearchResult {

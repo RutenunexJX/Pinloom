@@ -62,9 +62,8 @@ bool PinloomOpenService::open(const PinloomOpenTarget &target,
     cancelOfficeOpen(QStringLiteral("Superseded by another open request"));
     if (!openGuard) return false;
     if (activePdfOpenTarget_) {
-        emit navigationCompleted(activePdfOpenTarget_->resourceId,
-            activePdfOpenTarget_->anchor ? activePdfOpenTarget_->anchor->id : QString(),
-            QStringLiteral("cancelled"), false, QStringLiteral("Superseded by another open request"));
+        completeNavigation(*activePdfOpenTarget_, QStringLiteral("cancelled"), false,
+                           QStringLiteral("Superseded by another open request"));
         if (!openGuard) return false;
     }
     activePdfOpenRequestId_ = 0;
@@ -130,7 +129,7 @@ bool PinloomOpenService::open(const PinloomOpenTarget &target,
         const QString state = located ? QStringLiteral("located") : QStringLiteral("failed");
         const QString message = located ? QStringLiteral("Text preview positioned at the requested line")
                                         : QStringLiteral("Requested line is outside the document");
-        emit navigationCompleted(target.resourceId, target.anchor->id, state, located, message);
+        completeNavigation(target, state, located, message);
         if (asynchronousPreview) {
             preview->setAttribute(Qt::WA_DeleteOnClose);
             preview->show();
@@ -144,9 +143,11 @@ bool PinloomOpenService::open(const PinloomOpenTarget &target,
 
     if (wholeFile || isInboxResourceId(target.resourceId)) {
         const QFileInfo fileInfo(location);
-        if (!fileInfo.exists() || !fileInfo.isFile()) {
-            setStatus((wholeFile ? QStringLiteral("File no longer exists: %1")
-                                 : QStringLiteral("Inbox file no longer exists: %1")).arg(location));
+        const bool folder = !wholeFile && target.resourceKind == ResourceKind::Folder;
+        if (!(folder ? fileInfo.isDir() : fileInfo.isFile())) {
+            const QString message = folder ? QStringLiteral("Inbox folder no longer exists: %1")
+                : wholeFile ? QStringLiteral("File no longer exists: %1") : QStringLiteral("Inbox file no longer exists: %1");
+            setStatus(message.arg(location));
             return false;
         }
     }
@@ -175,6 +176,13 @@ QString PinloomOpenService::statusText() const
     return statusText_;
 }
 
+void PinloomOpenService::completeNavigation(const PinloomOpenTarget &target, const QString &state,
+                                            bool positionVerified, const QString &message)
+{
+    emit navigationCompleted(target.resourceId, target.anchor ? target.anchor->id : QString(),
+                             state, positionVerified, message, target.operationId);
+}
+
 bool PinloomOpenService::openExcel(const PinloomOpenTarget &target)
 {
     const ExcelJumpCommandResult result = buildExcelJumpCommand(
@@ -197,7 +205,7 @@ bool PinloomOpenService::openExcel(const PinloomOpenTarget &target)
     const QPointer<PinloomOpenService> guard(this);
     setStatus(QStringLiteral("Excel open requested"));
     if (!guard) return false;
-    emit navigationCompleted(target.resourceId, target.anchor->id, QStringLiteral("open_requested"), false, statusText_);
+    completeNavigation(target, QStringLiteral("open_requested"), false, statusText_);
     return true;
 }
 
@@ -223,7 +231,7 @@ bool PinloomOpenService::openVisio(const PinloomOpenTarget &target)
     const QPointer<PinloomOpenService> guard(this);
     setStatus(QStringLiteral("Visio open requested"));
     if (!guard) return false;
-    emit navigationCompleted(target.resourceId, target.anchor->id, QStringLiteral("open_requested"), false, statusText_);
+    completeNavigation(target, QStringLiteral("open_requested"), false, statusText_);
     return true;
 }
 
@@ -249,7 +257,7 @@ bool PinloomOpenService::openWord(const PinloomOpenTarget &target)
     const QPointer<PinloomOpenService> guard(this);
     setStatus(QStringLiteral("Word open requested"));
     if (!guard) return false;
-    emit navigationCompleted(target.resourceId, target.anchor->id, QStringLiteral("open_requested"), false, statusText_);
+    completeNavigation(target, QStringLiteral("open_requested"), false, statusText_);
     return true;
 }
 
@@ -275,7 +283,7 @@ bool PinloomOpenService::openPowerPoint(const PinloomOpenTarget &target)
     const QPointer<PinloomOpenService> guard(this);
     setStatus(QStringLiteral("PowerPoint open requested"));
     if (!guard) return false;
-    emit navigationCompleted(target.resourceId, target.anchor->id, QStringLiteral("open_requested"), false, statusText_);
+    completeNavigation(target, QStringLiteral("open_requested"), false, statusText_);
     return true;
 }
 
@@ -291,7 +299,7 @@ bool PinloomOpenService::startOfficeOpen(const PinloomOpenTarget &target,
         const QPointer<PinloomOpenService> guard(this);
         setStatus(QStringLiteral("%1 COM automation is not available").arg(application));
         if (!guard) return false;
-        emit navigationCompleted(target.resourceId, target.anchor->id, QStringLiteral("failed"), false, statusText_);
+        completeNavigation(target, QStringLiteral("failed"), false, statusText_);
         return false;
     }
     // The child owns its cleanup so destroying the caller never waits for COM.
@@ -362,7 +370,7 @@ void PinloomOpenService::finishOfficeOpen(QProcess *process, const QString &stat
     if (!guard) return;
     setStatus(message);
     if (!guard) return;
-    emit navigationCompleted(target.resourceId, target.anchor->id, state, state == QLatin1String("located"), message);
+    completeNavigation(target, state, state == QLatin1String("located"), message);
 }
 
 void PinloomOpenService::cancelOfficeOpen(const QString &message)
@@ -437,7 +445,7 @@ void PinloomOpenService::handlePdfViewerOpen(
     if (result.requestId != activePdfOpenRequestId_) return;
     activePdfOpenRequestId_ = 0;
     activePdfOpenTarget_.reset();
-    emit navigationCompleted(target.resourceId, target.anchor ? target.anchor->id : QString(),
+    completeNavigation(target,
         result.succeeded() ? (result.positionVerified ? QStringLiteral("located") : QStringLiteral("open_requested"))
                            : result.canceled() ? QStringLiteral("cancelled") : QStringLiteral("failed"),
         result.succeeded() && result.positionVerified,
@@ -495,19 +503,22 @@ bool PinloomOpenService::hasPdfOriginalFallback() const
         && options_.pdfViewerAdapter->hasOriginalFallback();
 }
 
-bool PinloomOpenService::cancelOpen(const QString &resourceId, const QString &anchorId)
+bool PinloomOpenService::cancelOpen(const QString &resourceId, const QString &anchorId, const QString &operationId)
 {
     if (activeOfficeTarget_ && activeOfficeTarget_->resourceId == resourceId
+        && activeOfficeTarget_->operationId == operationId
         && activeOfficeTarget_->anchor && activeOfficeTarget_->anchor->id == anchorId) {
         cancelOfficeOpen(QStringLiteral("Office request cancelled"));
         return true;
     }
     if (!activePdfOpenTarget_ || activePdfOpenTarget_->resourceId != resourceId
+        || activePdfOpenTarget_->operationId != operationId
         || !activePdfOpenTarget_->anchor || activePdfOpenTarget_->anchor->id != anchorId) return false;
+    const auto target = *activePdfOpenTarget_;
+    activePdfOpenTarget_.reset();
+    activePdfOpenRequestId_ = 0;
     if (options_.pdfViewerAdapter) options_.pdfViewerAdapter->cancelPending();
-    emit navigationCompleted(resourceId, anchorId, QStringLiteral("cancelled"), false,
-                             QStringLiteral("PDF request cancelled"));
-    activePdfOpenTarget_.reset(); activePdfOpenRequestId_ = 0;
+    completeNavigation(target, QStringLiteral("cancelled"), false, QStringLiteral("PDF request cancelled"));
     return true;
 }
 

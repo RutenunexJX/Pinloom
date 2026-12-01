@@ -40,6 +40,7 @@ private:
     UpsertCallback upsert_;
     RemoveCallback remove_;
     ErrorCallback repositoryError_;
+    bool validatesIdentityOnWrite_ = false;
 };
 
 } // namespace Pinloom

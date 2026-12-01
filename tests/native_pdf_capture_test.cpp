@@ -111,15 +111,17 @@ private slots:
             QVERIFY(clips.open(temp.filePath("clips.sqlite3"), identity)); QVERIFY(clips.initialize());
             PersistentClipService persistent(clips);
             QString openedResourceId, openedAnchorId;
+            QStringList openOperations;
             QJsonObject openedLocator;
             CommandSessionCallbacks callbacks;
             callbacks.writeBlockReason = [] { return QString(); };
-            callbacks.open = [&](const QString &resource, const QString &anchor) {
+            callbacks.open = [&](const QString &resource, const QString &anchor, const QString &operation) {
+                openOperations.append(operation);
                 openedResourceId = resource; openedAnchorId = anchor;
                 const auto target = library.findResource(resource);
                 if (target) for (const auto &item : target->anchors)
                     if (item.id == anchor) openedLocator = QJsonDocument::fromJson(item.locatorJson.toUtf8()).object();
-                return QJsonObject{{"state", "open_requested"}, {"positionVerified", false}};
+                return QJsonObject{{"state", "running"}, {"positionVerified", false}};
             };
             CommandService service(library, clips, persistent, temp.path(), callbacks);
             const auto invoke = [&](const QString &method, const QJsonObject &p) {
@@ -152,9 +154,21 @@ private slots:
             QVERIFY(resolved["result"].toObject()["validation"].toObject()["valid"].toBool());
             const auto opened = invoke("entry.open", target);
             QVERIFY(opened["ok"].toBool());
-            QTRY_COMPARE(openedAnchorId, anchorId);
+            const auto repeated = invoke("entry.open", target);
+            QVERIFY(repeated["ok"].toBool());
+            const auto first = opened["result"].toObject()["id"].toString();
+            const auto latest = repeated["result"].toObject()["id"].toString();
+            QVERIFY(first != latest);
+            QTRY_COMPARE(openOperations.size(), 2);
+            QVERIFY(openOperations.contains(first) && openOperations.contains(latest));
+            QCOMPARE(openedAnchorId, anchorId);
             QCOMPARE(openedResourceId, resourceId); QCOMPARE(openedLocator, expectedLocator);
-            const auto operation = invoke("operation.get", {{"id", opened["result"].toObject()["id"]}});
+            service.reportOpenResult(first, {{"state", "cancelled"}});
+            QCOMPARE(invoke("operation.get", {{"id", latest}})["result"].toObject()["state"].toString(), "running");
+            service.reportOpenResult(first, {{"state", "open_requested"}});
+            QCOMPARE(invoke("operation.get", {{"id", first}})["result"].toObject()["state"].toString(), "cancelled");
+            service.reportOpenResult(latest, {{"state", "open_requested"}, {"positionVerified", false}});
+            const auto operation = invoke("operation.get", {{"id", latest}});
             QCOMPARE(operation["result"].toObject()["state"].toString(), "open_requested");
             QVERIFY(!operation["result"].toObject()["positionVerified"].toBool());
         }

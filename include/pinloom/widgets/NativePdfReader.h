@@ -20,7 +20,7 @@ NativePdfReaderResult openNativePdfFiles(const QStringList &files,
 bool startPairedPdfReader(const QStringList &arguments, const QString &profileDirectory, QString *error);
 SumatraPdfDdeFileState requestPairedPdfReaderState(
     const QString &executable, const QString &profileDirectory,
-    const QString &file, int expectedPage, int timeoutMilliseconds);
+    const QString &file, int expectedPage, int timeoutMilliseconds, const QString &searchText = {});
 
 NativePdfReaderResult openNativePdfReader(
     const QString &profileDirectory,

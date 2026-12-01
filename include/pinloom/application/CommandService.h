@@ -25,8 +25,8 @@ struct CommandSessionCallbacks {
     std::function<QString()> writeBlockReason;
     std::function<void()> refreshViews;
     std::function<QJsonObject(const QJsonObject &, bool)> view;
-    std::function<QJsonObject(const QString &, const QString &)> open;
-    std::function<bool(const QString &, const QString &)> cancelOpen;
+    std::function<QJsonObject(const QString &resourceId, const QString &anchorId, const QString &operationId)> open;
+    std::function<bool(const QString &resourceId, const QString &anchorId, const QString &operationId)> cancelOpen;
     std::function<void()> close;
 };
 
@@ -38,7 +38,7 @@ public:
     QJsonObject execute(const QJsonObject &request);
     QString libraryVersion() const;
     QString resourceVersion(const Resource &resource) const;
-    void reportOpenResult(const QString &resourceId, const QString &anchorId, const QJsonObject &result);
+    void reportOpenResult(const QString &operationId, const QJsonObject &result);
 
 private:
     QJsonObject dispatch(const QString &method, const QJsonObject &params, const QString &base);

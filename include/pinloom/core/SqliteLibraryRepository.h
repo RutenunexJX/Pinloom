@@ -42,9 +42,12 @@ public:
     bool upsertResource(const Resource &resource) override;
     std::optional<Resource> findResource(const QString &id) const override;
     QList<SearchResult> search(const SearchQuery &query) const override;
+    QList<Resource> allResources(QString *error = nullptr) const override;
+    std::optional<bool> containsAnchorId(const QString &id) const override;
+    QHash<QString, QHash<QString, AnchorUsage>> allAnchorUsage() const;
     QList<SearchResult> search(const SearchQuery &query, SqliteSearchReadCounts *readCounts) const;
     QList<LibraryResourceLocation> resourceLocations() const override;
-    QList<LibraryAnchorLocator> anchorLocators() const override;
+    QList<LibraryAnchorLocator> anchorLocators(const QString &possibleReceiptId = {}) const override;
     bool softDeleteResource(const QString &resourceId) override;
     bool restoreResource(const QString &resourceId) override;
     bool softDeleteAnchor(const QString &resourceId, const Anchor &anchor) override;
@@ -87,17 +90,14 @@ private:
     bool deleteResourcePermanently(const QString &resourceId);
     bool clearResourceTables();
     void notifyChange(LibraryChangeKind kind, const QStringList &resourceIds = {});
-    QList<Resource> allResourcesForIdentity() const;
+    QList<Resource> readResources(bool includeContent, bool includeDeleted = true) const;
     std::optional<Resource> findResource(const QString &id, SqliteSearchReadCounts *readCounts) const;
-    Resource hydrateResource(const QString &id, SqliteSearchReadCounts *readCounts = nullptr) const;
     std::optional<ResourceUsage> readResourceUsage(const QString &resourceId,
                                                   SqliteSearchReadCounts *readCounts) const;
     std::optional<AnchorUsage> readAnchorUsage(const QString &resourceId, const Anchor &storedAnchor,
                                               SqliteSearchReadCounts *readCounts) const;
-    ResourceUsage hydrateResourceUsage(QSqlQuery &query) const;
+    ResourceUsage hydrateResourceUsage(QSqlQuery &query, int offset = 0) const;
     AnchorUsage hydrateAnchorUsage(QSqlQuery &query) const;
-    QStringList readStrings(const QString &table, const QString &column, const QString &resourceId) const;
-    QList<Anchor> readAnchors(const QString &resourceId) const;
     void setLastError(const QString &message) const;
 
     QString connectionName_;

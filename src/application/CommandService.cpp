@@ -178,20 +178,6 @@ QString absolutePath(const QString &value, const QString &base)
     if (value.trimmed().isEmpty()) fail("invalid_argument", "Path must not be empty");
     return QDir::cleanPath(QFileInfo(QDir(base), value).absoluteFilePath());
 }
-QList<Resource> resources(ILibraryRepository &repository)
-{
-    SearchQuery query; query.includeDeleted = true; query.limit = 0;
-    QSet<QString> seen;
-    QList<Resource> result;
-    for (const auto &hit : repository.search(query)) {
-        if (seen.contains(hit.resource.id)) continue;
-        seen.insert(hit.resource.id);
-        const auto resource = repository.findResource(hit.resource.id);
-        if (resource) result.append(*resource);
-    }
-    std::sort(result.begin(), result.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
-    return result;
-}
 QJsonObject versioned(QJsonObject object)
 {
     object.insert("version", digest(object)); return object;
@@ -203,7 +189,7 @@ struct PreviewLibrary {
     PersistentClipService persistent{clips};
     PreviewLibrary(ILibraryRepository &source, const QList<Clip> &saved)
     {
-        const auto snapshot = resources(source);
+        const auto snapshot = source.allResources();
         if (!library.applyBatch({snapshot})) fail("storage_error", library.lastError(), 6);
         for (const auto &item : snapshot)
             if (const auto usage = source.resourceUsage(item.id)) library.setResourcePinned(item.id, usage->pinned);
@@ -318,20 +304,21 @@ QString CommandService::resourceVersion(const Resource &resource) const
 QString CommandService::libraryVersion() const
 {
     QJsonArray values;
-    for (const auto &resource : resources(library_)) values.append(resourceVersion(resource));
+    QString readError;
+    const auto snapshot = library_.allResources(&readError);
+    if (!readError.isEmpty()) fail("storage_error", readError, 6);
+    for (const auto &resource : snapshot) values.append(resourceVersion(resource));
     auto clips = clips_.clips();
     std::sort(clips.begin(), clips.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
     for (const auto &clip : clips) values.append(clipCommandJson(clip));
     return digest(values);
 }
 
-void CommandService::reportOpenResult(const QString &resourceId, const QString &anchorId, const QJsonObject &result)
+void CommandService::reportOpenResult(const QString &operationId, const QJsonObject &result)
 {
-    for (auto &operation : operations_) {
-        if (operation["resourceId"].toString() != resourceId || operation["anchorId"].toString() != anchorId
-            || operation["state"].toString() != "running") continue;
-        for (auto it = result.begin(); it != result.end(); ++it) operation.insert(it.key(), it.value());
-    }
+    auto operation = operations_.find(operationId);
+    if (operation == operations_.end() || operation->value("state") != "running") return;
+    for (auto it = result.begin(); it != result.end(); ++it) operation->insert(it.key(), it.value());
 }
 
 QJsonObject CommandService::execute(const QJsonObject &request)
@@ -430,7 +417,7 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
         if (method == "operation.cancel") {
             if (operations_[id]["state"].toString() != "queued"
                 && !(operations_[id]["state"].toString() == "running" && callbacks_.cancelOpen
-                    && callbacks_.cancelOpen(operations_[id]["resourceId"].toString(), operations_[id]["anchorId"].toString())))
+                    && callbacks_.cancelOpen(operations_[id]["resourceId"].toString(), operations_[id]["anchorId"].toString(), id)))
                 fail("operation_conflict", "Only queued or active PDF operations can be cancelled; external launches cannot be recalled", 4);
             operations_[id].insert("state", "cancelled");
         }
@@ -470,9 +457,8 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
                 return;
             }
             operations_[operation].insert("state", "running");
-            auto result = callbacks_.open(resourceId, anchorId);
-            if (operations_[operation]["state"].toString() == "running")
-                for (auto it = result.begin(); it != result.end(); ++it) operations_[operation].insert(it.key(), it.value());
+            const auto result = callbacks_.open(resourceId, anchorId, operation);
+            reportOpenResult(operation, result);
         });
         return operations_[operation];
     }
@@ -504,11 +490,9 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
             options.includeDeleted = query.includeDeleted;
             options.includeSaved = !query.deletedOnly;
             options.limit = limit + 1;
-            options.emptyQueryReturnsPinnedAndRecent = false;
+            options.requiredTags = query.requiredTags;
+            options.emptyQueryReturnsPinnedAndRecent = !options.requiredTags.isEmpty();
             for (const auto &hit : ClipSearchService(clipRepository_).search(query.text, options)) {
-                bool matches = true;
-                for (const auto &tag : query.requiredTags) if (!hit.tags.contains(tag, Qt::CaseInsensitive)) matches = false;
-                if (!matches) continue;
                 items.append(QJsonObject{{"kind", "clip"}, {"clipId", hit.clipId}, {"name", hit.displayName},
                                           {"preview", hit.preview}, {"matchedField", hit.matchedField}});
                 if (items.size() > limit) break;
@@ -558,8 +542,9 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
         precondition(p, existing ? resourceVersion(resource) : "absent");
         if (create) {
             anchor.id = id.isEmpty() ? newId() : id;
-            for (const auto &item : resources(library_))
-                for (const auto &other : item.anchors) if (other.id == anchor.id) fail("identity_conflict", "Anchor ID already exists", 4);
+            const auto taken = library_.containsAnchorId(anchor.id);
+            if (!taken) fail("storage_error", library_.lastError(), 6);
+            if (*taken) fail("identity_conflict", "Anchor ID already exists", 4);
             anchor.createdAt = QDateTime::currentDateTimeUtc();
             if (!existing) {
                 resource.id = newId();
@@ -609,9 +594,9 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
         return anchorResult(*updated, findAnchor(*updated, anchor.id));
     }
     if (method == "history.list") {
-        const auto history = clipRepository_.temporaryClips();
         QJsonArray items;
         const int limit = p["limit"].toInt(50);
+        const auto history = clipRepository_.temporaryClips(limit + 1);
         for (const auto &clip : history) {
             if (items.size() == limit) break;
             items.append(versioned(clipCommandJson(clip)));
@@ -620,13 +605,16 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
     }
     if (method == "history.prune") {
         precondition(p, libraryVersion());
-        auto history = clipRepository_.temporaryClips();
         ClipCapturePolicy policy;
         policy.maxTemporaryClips = p["keep"].toInt(); policy.temporaryTtlSeconds = p["ttlSeconds"].toInt();
-        if (dry) return {{"keep", policy.maxTemporaryClips}, {"ttlSeconds", policy.temporaryTtlSeconds}, {"existingCount", history.size()}};
-        clipRepository_.pruneTemporaryHistory(policy);
-        if (!clipRepository_.lastError().isEmpty()) fail("storage_error", clipRepository_.lastError(), 6);
-        return {{"remaining", clipRepository_.temporaryClips().size()}};
+        if (!dry) {
+            clipRepository_.pruneTemporaryHistory(policy);
+            if (!clipRepository_.lastError().isEmpty()) fail("storage_error", clipRepository_.lastError(), 6);
+        }
+        const int count = clipRepository_.temporaryClipCount();
+        if (count < 0) fail("storage_error", clipRepository_.lastError(), 6);
+        if (dry) return {{"keep", policy.maxTemporaryClips}, {"ttlSeconds", policy.temporaryTtlSeconds}, {"existingCount", count}};
+        return {{"remaining", count}};
     }
     if (method.startsWith("clip.") || method == "history.promote") {
         const bool create = method == "clip.create";

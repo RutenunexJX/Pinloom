@@ -861,6 +861,40 @@ bool replaceSqliteGlobalIdentityObjects(
     return true;
 }
 
+static bool registryMatchesSource(QSqlDatabase &database,
+                                  const QList<GlobalIdentityObjectType> &types,
+                                  const QList<GlobalIdentityClaim> &claims)
+{
+    QHash<QString, const GlobalIdentityClaim *> expected;
+    for (const auto &claim : claims) expected.insert(claim.normalizedValue, &claim);
+    if (expected.size() != claims.size()) return false;
+
+    for (const auto type : types) {
+        const auto storedType = objectTypeToStorage(type);
+        QSqlQuery rows(database);
+        rows.prepare(QStringLiteral("SELECT 1 FROM identity_registry.identity_conflict_members "
+                                    "WHERE object_type = ? LIMIT 1"));
+        rows.addBindValue(storedType);
+        if (!rows.exec() || rows.next() || rows.lastError().isValid()) return false;
+        rows.prepare(QStringLiteral(
+            "SELECT normalized_value, object_type, object_id, parent_id, field_kind, display_value, "
+            "display_name, locator, field_index FROM identity_registry.identity_claims "
+            "WHERE object_type = ? AND state = 'active'"));
+        rows.addBindValue(storedType);
+        if (!rows.exec()) return false;
+        while (rows.next()) {
+            const auto stored = claimFromQuery(rows);
+            const auto *claim = expected.take(stored.normalizedValue);
+            if (!claim || !sameOwner(claim->owner, stored.owner)
+                || claim->owner.displayName != stored.owner.displayName || claim->owner.locator != stored.owner.locator
+                || claim->fieldKind != stored.fieldKind || claim->displayValue != stored.displayValue
+                || claim->fieldIndex != stored.fieldIndex) return false;
+        }
+        if (rows.lastError().isValid()) return false;
+    }
+    return expected.isEmpty();
+}
+
 bool rebuildSqliteHistoricalIdentityObjects(
     QSqlDatabase &database,
     const QList<GlobalIdentityObjectType> &objectTypes,
@@ -868,6 +902,10 @@ bool rebuildSqliteHistoricalIdentityObjects(
     QString *error)
 {
     if (error) error->clear();
+    // Compare both sides inside the caller's transaction. A restored database,
+    // missing claim, or historical conflict still takes the reconciliation path.
+    const auto historical = claimsForObjects(objects, false, nullptr);
+    if (registryMatchesSource(database, objectTypes, historical)) return true;
     if (!execSql(database,
                  QStringLiteral("UPDATE identity_registry.identity_write_guard "
                                 "SET revision = revision + 1 WHERE singleton = 1"),
@@ -912,7 +950,6 @@ bool rebuildSqliteHistoricalIdentityObjects(
             }
         }
     }
-    const QList<GlobalIdentityClaim> historical = claimsForObjects(objects, false, nullptr);
     for (const GlobalIdentityClaim &claim : historical) {
         if (!claimHistoricalValue(database, claim, error)) {
             return false;

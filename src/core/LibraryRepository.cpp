@@ -1,37 +1,46 @@
 #include "pinloom/core/LibraryRepository.h"
 #include <QSet>
+#include <algorithm>
 
 namespace Pinloom {
 
-namespace {
-QList<Resource> completeResources(const ILibraryRepository &repository)
+QList<Resource> ILibraryRepository::allResources(QString *error) const
 {
+    if (error) error->clear();
     SearchQuery query;
     query.includeDeleted = true;
     query.limit = 0;
     QSet<QString> seen;
     QList<Resource> resources;
-    for (const auto &hit : repository.search(query)) {
+    for (const auto &hit : search(query)) {
         if (seen.contains(hit.resource.id)) continue;
         seen.insert(hit.resource.id);
-        if (const auto resource = repository.findResource(hit.resource.id)) resources.append(*resource);
+        if (const auto resource = findResource(hit.resource.id)) resources.append(*resource);
     }
+    std::sort(resources.begin(), resources.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
     return resources;
 }
+
+std::optional<bool> ILibraryRepository::containsAnchorId(const QString &id) const
+{
+    for (const auto &resource : allResources())
+        for (const auto &anchor : resource.anchors)
+            if (anchor.id == id) return true;
+    return false;
 }
 
 QList<LibraryResourceLocation> ILibraryRepository::resourceLocations() const
 {
     QList<LibraryResourceLocation> result;
-    for (const auto &resource : completeResources(*this))
+    for (const auto &resource : allResources())
         result.append({resource.id, resource.location, resource.deleted});
     return result;
 }
 
-QList<LibraryAnchorLocator> ILibraryRepository::anchorLocators() const
+QList<LibraryAnchorLocator> ILibraryRepository::anchorLocators(const QString &) const
 {
     QList<LibraryAnchorLocator> result;
-    for (const auto &resource : completeResources(*this))
+    for (const auto &resource : allResources())
         for (const auto &anchor : resource.anchors)
             result.append({resource.id, anchor.id, anchor.locatorJson});
     return result;

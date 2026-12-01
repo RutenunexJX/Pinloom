@@ -58,10 +58,13 @@ public:
     virtual bool upsertResource(const Resource &resource) = 0;
     virtual std::optional<Resource> findResource(const QString &id) const = 0;
     virtual QList<SearchResult> search(const SearchQuery &query) const = 0;
+    // Complete records including indexed content and trash, ordered by resource ID.
+    virtual QList<Resource> allResources(QString *error = nullptr) const;
+    virtual std::optional<bool> containsAnchorId(const QString &id) const;
     // Unranked projections include deleted entries. Anchor order within each
     // resource is preserved; callers load full objects only after matching.
     virtual QList<LibraryResourceLocation> resourceLocations() const;
-    virtual QList<LibraryAnchorLocator> anchorLocators() const;
+    virtual QList<LibraryAnchorLocator> anchorLocators(const QString &possibleReceiptId = {}) const;
     virtual bool softDeleteResource(const QString &resourceId) = 0;
     virtual bool restoreResource(const QString &resourceId) = 0;
     virtual bool softDeleteAnchor(const QString &resourceId, const Anchor &anchor) = 0;

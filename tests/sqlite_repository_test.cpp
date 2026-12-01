@@ -403,6 +403,14 @@ void SqliteRepositoryTest::preservesContentAcrossPointReadsAndLifecycleChanges()
         QVERIFY(repository.softDeleteAnchor(resource.id, anchor));
         QVERIFY(repository.restoreAnchor(resource.id, anchor));
         QVERIFY(repository.softDeleteResource(resource.id));
+        QString readError;
+        const auto snapshot = repository.allResources(&readError);
+        QVERIFY2(readError.isEmpty(), qPrintable(readError));
+        QCOMPARE(snapshot.size(), 1);
+        QVERIFY(snapshot.first().deleted);
+        QCOMPARE(snapshot.first().content, resource.content);
+        QCOMPARE(snapshot.first().anchors.first().id, anchor.id);
+        QVERIFY(repository.containsAnchorId(anchor.id).value_or(false));
         QVERIFY(repository.restoreResource(resource.id));
         const auto restored = repository.findResource(resource.id);
         QVERIFY(restored.has_value());

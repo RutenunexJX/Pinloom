@@ -369,6 +369,14 @@ std::optional<Resource> InMemoryLibraryRepository::findResource(const QString &i
     return it.value();
 }
 
+QList<Resource> InMemoryLibraryRepository::allResources(QString *error) const
+{
+    if (error) error->clear();
+    auto resources = resources_.values();
+    std::sort(resources.begin(), resources.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
+    return resources;
+}
+
 QList<SearchResult> InMemoryLibraryRepository::search(const SearchQuery &query) const
 {
     QList<SearchResult> results;

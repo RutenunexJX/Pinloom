@@ -49,14 +49,15 @@ public:
               bool asynchronousPreview = false);
     bool hasPendingPdfOpen() const { return activePdfOpenRequestId_ != 0; }
     bool hasPendingOpen() const { return hasPendingPdfOpen() || !activeOfficeProcess_.isNull(); }
-    bool cancelOpen(const QString &resourceId, const QString &anchorId);
+    bool cancelOpen(const QString &resourceId, const QString &anchorId, const QString &operationId = {});
     QString statusText() const;
     bool hasPdfOriginalFallback() const;
     bool openPdfOriginalFallback();
 
 signals:
     void navigationCompleted(const QString &resourceId, const QString &anchorId,
-                             const QString &state, bool positionVerified, const QString &message);
+                             const QString &state, bool positionVerified, const QString &message,
+                             const QString &operationId);
     void statusChanged(const QString &status);
     void pdfOriginalFallbackAvailable(const QString &sourceFilePath,
                                       int page,
@@ -77,6 +78,8 @@ private:
                              const PdfViewerOpenResult &result);
     void setStatus(const QString &status);
     void recordOpen(const PinloomOpenTarget &target);
+    void completeNavigation(const PinloomOpenTarget &target, const QString &state,
+                            bool positionVerified, const QString &message);
 
     ILibraryRepository &repository_;
     PinloomOpenServiceOptions options_;

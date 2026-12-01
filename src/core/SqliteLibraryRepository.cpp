@@ -21,7 +21,6 @@
 #include <QUrl>
 #include <QVariant>
 #include <algorithm>
-#include <tuple>
 #include <utility>
 
 namespace Pinloom {
@@ -163,28 +162,87 @@ ResourceKind resourceKindFromString(const QString &kind)
     return ResourceKind::Unknown;
 }
 
-QStringList searchTokensFromText(const QString &text)
+const QString resourceColumns = QStringLiteral("id, kind, title, location, explicitly_retained, deleted, updated_at");
+const QString anchorColumns = QStringLiteral("id, name, target_app, target_file, target_uri, locator_type, "
+                                            "locator_json, aliases, tags, pinned, deleted, created_at, updated_at, used_at");
+
+Resource resourceFromRow(const QSqlQuery &query)
 {
-    const QRegularExpression tokenExpression(QStringLiteral("[\\p{L}\\p{N}_]+"));
-    QRegularExpressionMatchIterator it = tokenExpression.globalMatch(text);
-    QStringList tokens;
-    while (it.hasNext()) {
-        const QString token = it.next().captured(0).trimmed();
-        if (!token.isEmpty()) {
-            tokens.append(token + QLatin1Char('*'));
-        }
-    }
-    return tokens;
+    Resource resource;
+    resource.id = query.value(0).toString();
+    resource.kind = resourceKindFromString(query.value(1).toString());
+    resource.title = query.value(2).toString();
+    resource.location = query.value(3).toString();
+    resource.explicitlyRetained = query.value(4).toInt() != 0;
+    resource.deleted = query.value(5).toInt() != 0;
+    resource.updatedAt = QDateTime::fromString(query.value(6).toString(), Qt::ISODate);
+    return resource;
 }
 
-QString ftsQueryFromText(const QString &text)
+Anchor anchorFromRow(const QSqlQuery &query)
 {
-    return searchTokensFromText(text).join(QLatin1Char(' '));
+    Anchor anchor;
+    anchor.id = query.value(0).toString();
+    anchor.name = query.value(1).toString();
+    anchor.targetApp = query.value(2).toString();
+    anchor.targetFile = query.value(3).toString();
+    anchor.targetUri = query.value(4).toString();
+    anchor.locatorType = query.value(5).toString();
+    anchor.locatorJson = query.value(6).toString();
+    anchor.aliases = query.value(7).toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    anchor.tags = query.value(8).toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    anchor.pinned = query.value(9).toInt() != 0;
+    anchor.deleted = query.value(10).toInt() != 0;
+    anchor.createdAt = QDateTime::fromString(query.value(11).toString(), Qt::ISODate);
+    anchor.updatedAt = QDateTime::fromString(query.value(12).toString(), Qt::ISODate);
+    anchor.usedAt = QDateTime::fromString(query.value(13).toString(), Qt::ISODate);
+    return anchor;
 }
+
+// Rebind the same statements while streaming a search. Their lifetime ends with
+// this read, so another command or connection can change the next search.
+class ResourceReader {
+public:
+    explicit ResourceReader(const QSqlDatabase &database)
+        : header_(database), tags_(database), aliases_(database), anchors_(database)
+    {
+        header_.prepare(QStringLiteral("SELECT %1 FROM resources WHERE id = ?").arg(resourceColumns));
+        tags_.prepare(QStringLiteral("SELECT tag FROM resource_tags WHERE resource_id = ? ORDER BY lower(tag)"));
+        aliases_.prepare(QStringLiteral("SELECT alias FROM resource_aliases WHERE resource_id = ? ORDER BY lower(alias)"));
+        anchors_.prepare(QStringLiteral("SELECT %1 FROM anchors WHERE resource_id = ? ORDER BY anchor_order").arg(anchorColumns));
+    }
+
+    std::optional<Resource> get(const QString &id, SqliteSearchReadCounts *counts, QString &error)
+    {
+        header_.bindValue(0, id);
+        if (!header_.exec() || !header_.next()) {
+            error = header_.lastError().text();
+            return std::nullopt;
+        }
+        Resource resource = resourceFromRow(header_);
+        if (counts) ++counts->resourceHydrations;
+        const auto collect = [&](QSqlQuery &rows, auto append) {
+            rows.bindValue(0, id);
+            if (rows.exec()) {
+                while (rows.next()) append();
+                if (!rows.lastError().isValid()) return true;
+            }
+            error = rows.lastError().text();
+            return false;
+        };
+        if (!collect(tags_, [&] { resource.tags.append(tags_.value(0).toString()); })
+            || !collect(aliases_, [&] { resource.aliases.append(aliases_.value(0).toString()); })
+            || !collect(anchors_, [&] { resource.anchors.append(anchorFromRow(anchors_)); })) return std::nullopt;
+        return normalizedResource(std::move(resource));
+    }
+
+private:
+    QSqlQuery header_, tags_, aliases_, anchors_;
+};
 
 QStringList plainSearchTokensFromText(const QString &text)
 {
-    const QRegularExpression tokenExpression(QStringLiteral("[\\p{L}\\p{N}_]+"));
+    static const QRegularExpression tokenExpression(QStringLiteral("[\\p{L}\\p{N}_]+"));
     QRegularExpressionMatchIterator it = tokenExpression.globalMatch(text);
     QStringList tokens;
     while (it.hasNext()) {
@@ -291,25 +349,11 @@ AnchorMatch classifyAnchorMatch(const Anchor &anchor, const QStringList &tokens,
     const QString nameField = anchor.name.trimmed().isEmpty()
         ? QStringLiteral("anchor")
         : QStringLiteral("anchor_name");
-    const QList<std::tuple<QStringList, QString, double>> candidates = {
-        {QStringList{effectiveAnchorName(anchor)}, nameField, 0.0},
-        {anchor.aliases, QStringLiteral("anchor_alias"), 5.0},
-        {anchor.tags, QStringLiteral("anchor_tag"), 8.0},
-        {anchorMetadataValues(anchor), QStringLiteral("anchor_metadata"), 40.0},
-    };
-
-    for (const auto &candidate : candidates) {
-        const std::optional<AnchorMatch> match = matchAnchorValues(std::get<0>(candidate),
-                                                                   std::get<1>(candidate),
-                                                                   std::get<2>(candidate),
-                                                                   tokens,
-                                                                   queryText);
-        if (match.has_value()) {
-            return match.value();
-        }
-    }
-
-    return {};
+    if (auto match = matchAnchorValues({effectiveAnchorName(anchor)}, nameField, 0.0, tokens, queryText)) return *match;
+    if (auto match = matchAnchorValues(anchor.aliases, QStringLiteral("anchor_alias"), 5.0, tokens, queryText)) return *match;
+    if (auto match = matchAnchorValues(anchor.tags, QStringLiteral("anchor_tag"), 8.0, tokens, queryText)) return *match;
+    return matchAnchorValues(anchorMetadataValues(anchor), QStringLiteral("anchor_metadata"), 40.0, tokens, queryText)
+        .value_or(AnchorMatch{});
 }
 
 QString anchorSearchText(const Anchor &anchor)
@@ -730,6 +774,10 @@ bool SqliteLibraryRepository::initialize()
         rollbackTransaction();
         return false;
     }
+    if (!execute(QStringLiteral("CREATE INDEX IF NOT EXISTS idx_anchors_id ON anchors(id)"))) {
+        rollbackTransaction();
+        return false;
+    }
 
     const int currentSchemaVersion = schemaVersion();
     if (currentSchemaVersion < 0
@@ -1001,18 +1049,8 @@ std::optional<Resource> SqliteLibraryRepository::findResource(const QString &id,
         return std::nullopt;
     }
 
-    QSqlQuery query(database_);
-    query.prepare(QStringLiteral("SELECT id FROM resources WHERE id = ?"));
-    query.addBindValue(id);
-    if (!query.exec()) {
-        setLastError(query.lastError().text());
-        return std::nullopt;
-    }
-    if (!query.next()) {
-        return std::nullopt;
-    }
-
-    return hydrateResource(id, readCounts);
+    ResourceReader reader(database_);
+    return reader.get(id, readCounts, lastError_);
 }
 
 QList<SearchResult> SqliteLibraryRepository::search(const SearchQuery &query) const
@@ -1037,7 +1075,7 @@ QList<LibraryResourceLocation> SqliteLibraryRepository::resourceLocations() cons
     return result;
 }
 
-QList<LibraryAnchorLocator> SqliteLibraryRepository::anchorLocators() const
+QList<LibraryAnchorLocator> SqliteLibraryRepository::anchorLocators(const QString &possibleReceiptId) const
 {
     QList<LibraryAnchorLocator> result;
     if (!isOpen()) {
@@ -1045,9 +1083,21 @@ QList<LibraryAnchorLocator> SqliteLibraryRepository::anchorLocators() const
         return result;
     }
     QSqlQuery query(database_);
-    if (!query.exec(QStringLiteral("SELECT a.resource_id, a.id, a.locator_json FROM anchors a "
-                                   "JOIN resources r ON r.id = a.resource_id "
-                                   "ORDER BY a.resource_id, a.anchor_order"))) {
+    QString sql = QStringLiteral("SELECT a.resource_id, a.id, a.locator_json FROM anchors a "
+                                 "JOIN resources r ON r.id = a.resource_id ");
+    if (!possibleReceiptId.isEmpty()) {
+        // JSON escapes can encode any part of a legacy receipt UUID. The caller
+        // still parses these candidates and checks the exact receipt field.
+        sql += QStringLiteral("WHERE instr(a.id, ?) > 0 OR instr(a.locator_json, ?) > 0 "
+                              "OR instr(a.locator_json, '\\u') > 0 ");
+    }
+    query.setForwardOnly(true);
+    query.prepare(sql + QStringLiteral("ORDER BY a.resource_id, a.anchor_order"));
+    if (!possibleReceiptId.isEmpty()) {
+        query.addBindValue(possibleReceiptId);
+        query.addBindValue(possibleReceiptId);
+    }
+    if (!query.exec()) {
         setLastError(query.lastError().text());
         return result;
     }
@@ -1071,6 +1121,11 @@ QList<SearchResult> SqliteLibraryRepository::search(const SearchQuery &query,
     QHash<QString, std::optional<Resource>> resources;
     QHash<QString, std::optional<ResourceUsage>> resourceUsages;
     QHash<QString, QHash<QString, std::optional<AnchorUsage>>> anchorUsages;
+    std::optional<ResourceReader> reader;
+    const auto loadResource = [&](const QString &id) {
+        if (!reader) reader.emplace(database_);
+        return reader->get(id, readCounts, lastError_);
+    };
     const auto cachedResource = [&](const QString &id) {
         auto found = resources.constFind(id);
         if (found == resources.constEnd()) {
@@ -1080,7 +1135,7 @@ QList<SearchResult> SqliteLibraryRepository::search(const SearchQuery &query,
                 resourceUsages.clear();
                 anchorUsages.clear();
             }
-            found = resources.insert(id, findResource(id, readCounts));
+            found = resources.insert(id, loadResource(id));
             if (readCounts) readCounts->peakCachedResources = std::max(readCounts->peakCachedResources, resources.size());
         }
         // Return a copy: resource FTS content belongs only to that result, and
@@ -1129,10 +1184,59 @@ QList<SearchResult> SqliteLibraryRepository::search(const SearchQuery &query,
         if (readCounts) readCounts->peakRetainedResults = std::max(readCounts->peakRetainedResults, results.size());
     };
 
-    const QString ftsQuery = ftsQueryFromText(query.text);
     const QStringList plainTokens = plainSearchTokensFromText(query.text);
+    const QString ftsQuery = plainTokens.isEmpty() ? QString() : plainTokens.join(QStringLiteral("* ")) + QLatin1Char('*');
+    // Ranking an empty query needs only location, title and usage unless context tags are active.
+    const bool rankBeforeHydration = plainTokens.isEmpty() && query.limit > 0
+        && !query.deletedOnly && query.contextTags.isEmpty();
+    const bool entireCatalog = plainTokens.isEmpty() && query.limit <= 0 && !query.deletedOnly
+        && query.requiredTags.isEmpty() && query.requiredLocationPrefixes.isEmpty() && query.requiredKinds.isEmpty();
+    // Hold a read cursor until ranking and materialization are both complete.
+    QSqlQuery snapshotCursor(database_);
+    if ((entireCatalog || rankBeforeHydration)
+        && (!snapshotCursor.exec(QStringLiteral("SELECT 1 FROM resources LIMIT 1")) || !snapshotCursor.next())) {
+        setLastError(snapshotCursor.lastError().text());
+        return {};
+    }
+    if (entireCatalog) {
+        const auto snapshot = readResources(false, query.includeDeleted);
+        if (!lastError_.isEmpty()) return {};
+        QHash<QString, ResourceUsage> usages;
+        QSqlQuery rows(database_);
+        rows.setForwardOnly(true);
+        if (rows.exec(QStringLiteral("SELECT resource_id, open_count, last_opened_at, pinned FROM resource_usage"))) {
+            while (rows.next()) {
+                const auto usage = hydrateResourceUsage(rows);
+                usages.insert(usage.resourceId, usage);
+            }
+        }
+        if (rows.lastError().isValid()) {
+            setLastError(rows.lastError().text());
+            return {};
+        }
+        if (readCounts) {
+            readCounts->resourceUsageReads = 1;
+            readCounts->resourceHydrations = snapshot.size();
+        }
+        for (const auto &resource : snapshot) {
+            if (readCounts) ++readCounts->candidateRows;
+            SearchResult result{resource, 100.0 + contextScoreAdjustment(resource, query), QStringLiteral("all")};
+            const auto usage = usages.constFind(resource.id);
+            if (usage != usages.cend()) {
+                result.resourceUsage = *usage;
+                result.score += usageScoreAdjustment(*usage);
+            }
+            result.resourceUsageLoaded = true;
+            retainResult(std::move(result));
+        }
+        std::sort(results.begin(), results.end(), searchResultLessThan);
+        return results;
+    }
     QString sql;
-    if (ftsQuery.isEmpty()) {
+    if (rankBeforeHydration) {
+        sql = QStringLiteral("SELECT r.id, r.title, r.location, u.resource_id, u.open_count, u.last_opened_at, u.pinned, r.kind "
+                             "FROM resources r LEFT JOIN resource_usage u ON u.resource_id = r.id WHERE 1 = 1 ");
+    } else if (ftsQuery.isEmpty()) {
         sql = QStringLiteral("SELECT r.id, 0.0 AS score, 'all' AS matched_field "
                              "FROM resources r "
                              "WHERE 1 = 1 ");
@@ -1188,6 +1292,24 @@ QList<SearchResult> SqliteLibraryRepository::search(const SearchQuery &query,
     while (sqlQuery.next()) {
         if (readCounts) ++readCounts->candidateRows;
         const QString id = sqlQuery.value(0).toString();
+        if (rankBeforeHydration) {
+            Resource header;
+            header.id = id;
+            header.title = sqlQuery.value(1).toString();
+            header.location = sqlQuery.value(2).toString();
+            header.kind = resourceKindFromString(sqlQuery.value(7).toString());
+            if (!matchesRequiredKinds(header.kind, query.requiredKinds)) continue;
+            if (!matchesRequiredLocationPrefixes(header.location, query.requiredLocationPrefixes)) continue;
+            SearchResult result{header, 100.0 + contextScoreAdjustment(header, query), QStringLiteral("all")};
+            result.resourceUsageLoaded = true;
+            if (!sqlQuery.value(3).isNull()) {
+                const auto usage = hydrateResourceUsage(sqlQuery, 3);
+                result.resourceUsage = usage;
+                result.score += usageScoreAdjustment(usage);
+            }
+            retainResult(std::move(result));
+            continue;
+        }
         std::optional<Resource> resource = cachedResource(id);
         if (!resource.has_value()) {
             continue;
@@ -1212,6 +1334,15 @@ QList<SearchResult> SqliteLibraryRepository::search(const SearchQuery &query,
     if (sqlQuery.lastError().isValid()) {
         setLastError(sqlQuery.lastError().text());
         return {};
+    }
+
+    if (rankBeforeHydration) {
+        if (readCounts) ++readCounts->resourceUsageReads;
+        for (auto &result : results) {
+            const auto resource = loadResource(result.resource.id);
+            if (!resource) return {};
+            result.resource = *resource;
+        }
     }
 
     if (!ftsQuery.isEmpty() || query.deletedOnly) {
@@ -1394,7 +1525,7 @@ bool SqliteLibraryRepository::clearResources()
     }
 
     QHash<QString, GlobalIdentityObject> identityUpdates;
-    for (const Resource &resource : allResourcesForIdentity()) {
+    for (const Resource &resource : readResources(false)) {
         addIdentityReplacement(identityUpdates, resource, std::nullopt);
     }
     if (!lastError_.isEmpty()) {
@@ -1441,7 +1572,7 @@ bool SqliteLibraryRepository::applyBatch(const LibraryBatchMutation &mutation)
     QHash<QString, std::optional<Resource>> originals;
     QHash<QString, std::optional<Resource>> replacements;
     if (mutation.clearExistingResources) {
-        for (const Resource &resource : allResourcesForIdentity()) {
+        for (const Resource &resource : readResources(false)) {
             originals.insert(resource.id, resource);
             replacements.insert(resource.id, std::nullopt);
         }
@@ -1998,7 +2129,7 @@ bool SqliteLibraryRepository::attachGlobalIdentityRegistry()
 bool SqliteLibraryRepository::rebuildGlobalIdentityRegistry()
 {
     QList<GlobalIdentityObject> objects;
-    for (const Resource &resource : allResourcesForIdentity()) {
+    for (const Resource &resource : readResources(false)) {
         objects.append(identityObjectsForResource(resource));
     }
     if (!lastError_.isEmpty()) {
@@ -2800,64 +2931,107 @@ void SqliteLibraryRepository::notifyChange(LibraryChangeKind kind,
     }
 }
 
-QList<Resource> SqliteLibraryRepository::allResourcesForIdentity() const
+QList<Resource> SqliteLibraryRepository::allResources(QString *error) const
 {
-    QList<Resource> resources;
-    lastError_.clear();
-    QSqlQuery query(database_);
-    if (!query.exec(QStringLiteral("SELECT id FROM resources ORDER BY id"))) {
-        setLastError(query.lastError().text());
-        return {};
-    }
-    QStringList ids;
-    while (query.next()) {
-        ids.append(query.value(0).toString());
-    }
-    for (const QString &id : ids) {
-        resources.append(hydrateResource(id));
-        if (!lastError_.isEmpty()) {
-            return {};
-        }
-    }
+    auto resources = readResources(true);
+    if (error) *error = lastError_;
     return resources;
 }
 
-Resource SqliteLibraryRepository::hydrateResource(const QString &id, SqliteSearchReadCounts *readCounts) const
+QList<Resource> SqliteLibraryRepository::readResources(bool includeContent, bool includeDeleted) const
 {
-    if (readCounts) ++readCounts->resourceHydrations;
-    Resource resource;
-
-    QSqlQuery query(database_);
-    query.prepare(QStringLiteral(
-        "SELECT id, kind, title, location, explicitly_retained, deleted, updated_at "
-        "FROM resources WHERE id = ?"));
-    query.addBindValue(id);
-    if (!query.exec() || !query.next()) {
-        setLastError(query.lastError().text());
-        return resource;
+    lastError_.clear();
+    QSqlQuery parents(database_);
+    parents.setForwardOnly(true);
+    const QString parentFilter = includeDeleted ? QString() : QStringLiteral(" WHERE deleted = 0");
+    if (!parents.exec(QStringLiteral("SELECT %1 FROM resources").arg(resourceColumns) + parentFilter) || !parents.next()) {
+        setLastError(parents.lastError().text());
+        return {};
     }
 
-    resource.id = query.value(0).toString();
-    resource.kind = resourceKindFromString(query.value(1).toString());
-    resource.title = query.value(2).toString();
-    resource.location = query.value(3).toString();
-    resource.explicitlyRetained = query.value(4).toInt() != 0;
-    resource.deleted = query.value(5).toInt() != 0;
-    resource.updatedAt = QDateTime::fromString(query.value(6).toString(), Qt::ISODate);
-    resource.tags = readStrings(QStringLiteral("resource_tags"), QStringLiteral("tag"), id);
-    resource.aliases = readStrings(QStringLiteral("resource_aliases"), QStringLiteral("alias"), id);
-    resource.anchors = readAnchors(id);
+    // The active parent cursor keeps all child reads on the same SQLite snapshot.
+    QHash<QString, QStringList> aliases, tags;
+    QHash<QString, QList<Anchor>> anchors;
+    QHash<QString, QString> contents;
+    QSqlQuery rows(database_);
+    rows.setForwardOnly(true);
+    const auto read = [&](const QString &sql, auto consume) {
+        if (rows.exec(sql)) {
+            while (rows.next()) consume();
+            if (!rows.lastError().isValid()) return true;
+        }
+        setLastError(rows.lastError().text());
+        return false;
+    };
+    const QString childFilter = includeDeleted ? QString()
+        : QStringLiteral(" WHERE resource_id IN (SELECT id FROM resources WHERE deleted = 0)");
+    if (!read(QStringLiteral("SELECT resource_id, alias FROM resource_aliases%1 ORDER BY resource_id, lower(alias)").arg(childFilter),
+              [&] { aliases[rows.value(0).toString()].append(rows.value(1).toString()); })
+        || !read(QStringLiteral("SELECT resource_id, tag FROM resource_tags%1 ORDER BY resource_id, lower(tag)").arg(childFilter),
+                 [&] { tags[rows.value(0).toString()].append(rows.value(1).toString()); })
+        || !read(QStringLiteral("SELECT %1, resource_id FROM anchors%2 ORDER BY resource_id, anchor_order").arg(anchorColumns, childFilter),
+                 [&] { anchors[rows.value(14).toString()].append(anchorFromRow(rows)); })) {
+        return {};
+    }
+    if (includeContent && !read(QStringLiteral("SELECT resource_id, content FROM resource_fts") + childFilter,
+                                [&] { contents.insert(rows.value(0).toString(), rows.value(1).toString()); })) {
+        return {};
+    }
 
-    return normalizedResource(resource);
+    QList<Resource> resources;
+    do {
+        Resource resource = resourceFromRow(parents);
+        resource.aliases = aliases.take(resource.id);
+        resource.tags = tags.take(resource.id);
+        resource.anchors = anchors.take(resource.id);
+        resource.content = contents.take(resource.id);
+        resources.append(normalizedResource(std::move(resource)));
+    } while (parents.next());
+    if (parents.lastError().isValid()) {
+        setLastError(parents.lastError().text());
+        return {};
+    }
+    std::sort(resources.begin(), resources.end(), [](const auto &a, const auto &b) { return a.id < b.id; });
+    return resources;
 }
 
-ResourceUsage SqliteLibraryRepository::hydrateResourceUsage(QSqlQuery &query) const
+std::optional<bool> SqliteLibraryRepository::containsAnchorId(const QString &id) const
+{
+    QSqlQuery query(database_);
+    query.prepare(QStringLiteral("SELECT 1 FROM anchors WHERE id = ? LIMIT 1"));
+    query.addBindValue(id);
+    if (!query.exec()) {
+        setLastError(query.lastError().text());
+        return std::nullopt;
+    }
+    return query.next();
+}
+
+QHash<QString, QHash<QString, AnchorUsage>> SqliteLibraryRepository::allAnchorUsage() const
+{
+    QHash<QString, QHash<QString, AnchorUsage>> usages;
+    QSqlQuery rows(database_);
+    rows.setForwardOnly(true);
+    if (rows.exec(QStringLiteral("SELECT resource_id, open_count, last_opened_at, anchor_key FROM anchor_usage"))) {
+        while (rows.next()) {
+            const auto usage = hydrateAnchorUsage(rows);
+            usages[usage.resourceId].insert(rows.value(3).toString(), usage);
+        }
+    }
+    if (rows.lastError().isValid()) {
+        setLastError(rows.lastError().text());
+        return {};
+    }
+    return usages;
+}
+
+ResourceUsage SqliteLibraryRepository::hydrateResourceUsage(QSqlQuery &query, int offset) const
 {
     ResourceUsage usage;
-    usage.resourceId = query.value(0).toString();
-    usage.openCount = query.value(1).toInt();
-    usage.lastOpenedAt = QDateTime::fromString(query.value(2).toString(), Qt::ISODate);
-    usage.pinned = query.value(3).toInt() != 0;
+    usage.resourceId = query.value(offset).toString();
+    usage.openCount = query.value(offset + 1).toInt();
+    usage.lastOpenedAt = QDateTime::fromString(query.value(offset + 2).toString(), Qt::ISODate);
+    usage.pinned = query.value(offset + 3).toInt() != 0;
     return usage;
 }
 
@@ -2868,61 +3042,6 @@ AnchorUsage SqliteLibraryRepository::hydrateAnchorUsage(QSqlQuery &query) const
     usage.openCount = query.value(1).toInt();
     usage.lastOpenedAt = QDateTime::fromString(query.value(2).toString(), Qt::ISODate);
     return usage;
-}
-
-QStringList SqliteLibraryRepository::readStrings(const QString &table, const QString &column, const QString &resourceId) const
-{
-    QStringList values;
-
-    QSqlQuery query(database_);
-    query.prepare(QStringLiteral("SELECT %1 FROM %2 WHERE resource_id = ? ORDER BY lower(%1)").arg(column, table));
-    query.addBindValue(resourceId);
-    if (!query.exec()) {
-        setLastError(query.lastError().text());
-        return values;
-    }
-
-    while (query.next()) {
-        values.append(query.value(0).toString());
-    }
-
-    return values;
-}
-
-QList<Anchor> SqliteLibraryRepository::readAnchors(const QString &resourceId) const
-{
-    QList<Anchor> anchors;
-
-    QSqlQuery query(database_);
-    query.prepare(QStringLiteral("SELECT id, name, target_app, target_file, target_uri, locator_type, "
-                                 "locator_json, aliases, tags, pinned, deleted, created_at, updated_at, used_at "
-                                 "FROM anchors WHERE resource_id = ? ORDER BY anchor_order"));
-    query.addBindValue(resourceId);
-    if (!query.exec()) {
-        setLastError(query.lastError().text());
-        return anchors;
-    }
-
-    while (query.next()) {
-        Anchor anchor;
-        anchor.id = query.value(0).toString();
-        anchor.name = query.value(1).toString();
-        anchor.targetApp = query.value(2).toString();
-        anchor.targetFile = query.value(3).toString();
-        anchor.targetUri = query.value(4).toString();
-        anchor.locatorType = query.value(5).toString();
-        anchor.locatorJson = query.value(6).toString();
-        anchor.aliases = query.value(7).toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-        anchor.tags = query.value(8).toString().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
-        anchor.pinned = query.value(9).toInt() != 0;
-        anchor.deleted = query.value(10).toInt() != 0;
-        anchor.createdAt = QDateTime::fromString(query.value(11).toString(), Qt::ISODate);
-        anchor.updatedAt = QDateTime::fromString(query.value(12).toString(), Qt::ISODate);
-        anchor.usedAt = QDateTime::fromString(query.value(13).toString(), Qt::ISODate);
-        anchors.append(anchor);
-    }
-
-    return anchors;
 }
 
 void SqliteLibraryRepository::setLastError(const QString &message) const

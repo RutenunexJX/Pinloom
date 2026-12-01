@@ -39,6 +39,29 @@ class CliContractTest : public QObject {
         return doc.object()["result"].toObject();
     }
 private slots:
+    void filtersSavedClipTagsBeforeTruncation()
+    {
+        QTemporaryDir temp;
+        const auto library = temp.path();
+        call(library, "library.init");
+        const QJsonArray tags{"Keep", "Review"};
+        for (int i = 0; i < 4; ++i) {
+            const auto clipTags = i < 2 ? QJsonArray{"Keep"} : tags;
+            call(library, "clip.create", {{"name", QString("needle %1").arg(i)}, {"text", "body"},
+                {"tags", clipTags}, {"pinned", i < 2}, {"ifVersion", "absent"}});
+        }
+        QJsonObject query{{"query", "needle"}, {"kind", "clips"}, {"tags", QJsonArray{"keep", "review"}}, {"limit", 1}};
+        const auto first = call(library, "search", query);
+        QCOMPARE(first["items"].toArray().size(), 1);
+        QVERIFY(first["truncated"].toBool());
+        query.insert("limit", 2);
+        const auto both = call(library, "search", query);
+        QCOMPARE(both["items"].toArray().size(), 2);
+        QCOMPARE(both["items"].toArray().first(), first["items"].toArray().first());
+        QVERIFY(!both["truncated"].toBool());
+        query.insert("query", "");
+        QCOMPARE(call(library, "search", query)["items"].toArray().size(), 2);
+    }
     void discoversNativeCaptureAndResolvesExplicitLibrary()
     {
         QTemporaryDir temp;

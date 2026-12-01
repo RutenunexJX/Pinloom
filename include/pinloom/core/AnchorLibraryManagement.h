@@ -143,7 +143,7 @@ private:
                                                        int affectedCount,
                                                        const QString &message,
                                                        bool recordHistory = true);
-    QList<Resource> allResources(bool includeDeleted = true) const;
+    QList<Resource> activeResourceMetadata() const;
     void appendHistory(const QString &action,
                        int affectedCount,
                        const LibraryBatchMutation &undoMutation);

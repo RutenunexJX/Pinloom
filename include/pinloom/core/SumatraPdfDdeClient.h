@@ -22,6 +22,7 @@ struct SumatraPdfDdeFileState {
     QString version;
     QString rawText;
     QString error;
+    bool searchTextNotFound = false;
 
     bool success() const;
 };

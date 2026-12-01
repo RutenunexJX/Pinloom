@@ -18,7 +18,7 @@ if (!(Test-Path -LiteralPath $source)) {
 $previousCeiling = $env:GIT_CEILING_DIRECTORIES
 try {
     $env:GIT_CEILING_DIRECTORIES = $build
-    foreach ($name in @('deskgrid\reader-hooks.patch', 'reader-profile.patch')) {
+    foreach ($name in @('deskgrid\reader-hooks.patch', 'reader-profile.patch', 'reader-search.patch')) {
         $patch = Join-Path $PSScriptRoot $name
         & git -C $source apply --no-index --reverse --check --whitespace=nowarn $patch 2>$null
         if ($LASTEXITCODE -eq 0) { continue }

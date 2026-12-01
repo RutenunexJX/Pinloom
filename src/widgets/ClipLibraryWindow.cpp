@@ -819,8 +819,7 @@ void ClipLibraryWindow::refreshRows()
     const QSignalBlocker tableSignals(table_);
     const QSignalBlocker selectionSignals(table_->selectionModel());
     table_->setUpdatesEnabled(false);
-    table_->setRowCount(rows.size());
-    for (int row = 0; row < rows.size(); ++row) {
+    table_->populateRows(rows.size(), [&](int row) {
         const ProjectedRow &projected = rows.at(row);
         for (int column = 0; column < projected.values.size(); ++column) {
             auto *item = table_->updateItem(row, column, projected.values.at(column));
@@ -836,7 +835,7 @@ void ClipLibraryWindow::refreshRows()
         }
         applyInlineCellState(row, ClipAliasesColumn, projected.id);
         applyInlineCellState(row, ClipTagsColumn, projected.id);
-    }
+    });
     table_->verticalHeader()->setDefaultSectionSize(qMax(34, table_->fontMetrics().height() + 16));
     metrics.modelUpdateNs = elapsed() - stageStart;
 

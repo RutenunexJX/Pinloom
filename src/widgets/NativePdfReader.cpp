@@ -187,23 +187,34 @@ NativePdfReaderResult openNativePdfFiles(const QStringList &files, const QString
 
 SumatraPdfDdeFileState requestPairedPdfReaderState(
     const QString &executable, const QString &profileDirectory,
-    const QString &file, int expectedPage, int timeoutMilliseconds)
+    const QString &file, int expectedPage, int timeoutMilliseconds, const QString &searchText)
 {
 #ifdef Q_OS_WIN
-    const auto request = readerRequest(readerProfileArgument(profileDirectory),
-        {{"method", "page-state"}, {"file", QDir::toNativeSeparators(file)}});
+    QJsonObject query{{"method", "page-state"}, {"file", QDir::toNativeSeparators(file)}};
+    if (!searchText.isEmpty()) {
+        query.insert("method", "search-state");
+        query.insert("text", searchText);
+    }
+    const auto request = readerRequest(readerProfileArgument(profileDirectory), query);
     ReaderWindows readers{canonicalPath(executable), {}};
     EnumWindows(collectReader, reinterpret_cast<LPARAM>(&readers));
     SumatraPdfDdeFileState state;
-    state.error = QStringLiteral("The paired reader has not displayed the requested PDF");
+    state.error = searchText.isEmpty() ? QStringLiteral("The paired reader has not displayed the requested PDF")
+                                       : QStringLiteral("Waiting for the reader to finish the text search");
     for (HWND reader : readers.windows) {
         DWORD_PTR answer = 0;
-        if (!IsWindowVisible(reader) || !send(reader, request, &answer, qBound(1, timeoutMilliseconds, 1000))
-            || answer < 1 || answer > 1000000) continue;
+        if (!IsWindowVisible(reader) || !send(reader, request, &answer, qBound(1, timeoutMilliseconds, 1000))) continue;
+        if (!searchText.isEmpty() && static_cast<LRESULT>(answer) == -1) {
+            state.searchTextNotFound = true;
+            state.error = QStringLiteral("The search text was not found in the PDF");
+            continue;
+        }
+        if (answer < 1 || answer > 1000000) continue;
         state.path = file;
         state.page = int(answer);
         state.error.clear();
-        if (expectedPage <= 0 || state.page == expectedPage) return state;
+        state.searchTextNotFound = false;
+        if (!searchText.isEmpty() || expectedPage <= 0 || state.page == expectedPage) return state;
     }
     return state;
 #else
@@ -211,6 +222,7 @@ SumatraPdfDdeFileState requestPairedPdfReaderState(
     Q_UNUSED(profileDirectory)
     Q_UNUSED(file)
     Q_UNUSED(expectedPage)
+    Q_UNUSED(searchText)
     Q_UNUSED(timeoutMilliseconds)
     SumatraPdfDdeFileState state;
     state.error = QStringLiteral("PDF reader verification requires Windows.");

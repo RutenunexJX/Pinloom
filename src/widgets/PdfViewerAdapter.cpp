@@ -234,7 +234,7 @@ bool sumatraPdfJumpMatches(const SumatraPdfDdeFileState &state,
         }
         return false;
     }
-    if (command.page > 0 && state.page != command.page) {
+    if (command.searchText.isEmpty() && command.page > 0 && state.page != command.page) {
         if (diagnostics) {
             *diagnostics = QStringLiteral("active page is %1; expected %2")
                                .arg(state.page)
@@ -546,12 +546,14 @@ public:
     void poll(quint64 id)
     {
         if (!current || current->id != id || current->finished) return;
+        const auto readState = [provider = options.navigationStateProvider, command = current->command,
+                                profile = options.nativeReaderProfileDirectory]() {
+            return provider ? provider(140)
+                : requestPairedPdfReaderState(command.executablePath, profile, command.filePath,
+                                              command.page, 140, command.searchText);
+        };
         if (!options.navigationStateProviderRunsInWorker) {
-            const auto command = current->command;
-            handleState(id, options.navigationStateProvider
-                ? options.navigationStateProvider(140)
-                : requestPairedPdfReaderState(command.executablePath, options.nativeReaderProfileDirectory,
-                                              command.filePath, command.page, 140));
+            handleState(id, readState());
             return;
         }
         auto *watcher = new QFutureWatcher<SumatraPdfDdeFileState>(q);
@@ -565,25 +567,23 @@ public:
             if (!guard) return;
             guard->d_->handleState(id, state);
         });
-        const auto provider = options.navigationStateProvider;
-        const auto command = current->command;
-        const auto profile = options.nativeReaderProfileDirectory;
-        watcher->setFuture(QtConcurrent::run([provider, command, profile]() {
-            return provider
-                ? provider(140)
-                : requestPairedPdfReaderState(command.executablePath, profile, command.filePath, command.page, 140);
-        }));
+        watcher->setFuture(QtConcurrent::run(readState));
     }
 
     void handleState(quint64 id, const SumatraPdfDdeFileState &state)
     {
         if (!current || current->id != id || current->finished) return;
+        if (state.searchTextNotFound) {
+            finish(id, PdfViewerOperationState::Failed, state.error, {}, false);
+            return;
+        }
         QString diagnostics;
         if (sumatraPdfJumpMatches(state, current->command, &diagnostics)) {
             ++current->consecutiveMatches;
             if (current->consecutiveMatches >= 2) {
-                finishSuccess(id,
-                    QStringLiteral("Opened PDF target; navigation verified"));
+                finishSuccess(id, current->command.searchText.isEmpty()
+                    ? QStringLiteral("Opened PDF target; navigation verified")
+                    : QStringLiteral("Found the search text on page %1").arg(state.page));
                 return;
             }
         } else {

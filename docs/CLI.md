@@ -90,7 +90,7 @@ Use `--start-gui` to connect to the exact selected library or start the sibling 
 
 Native captures reopen the original PDF through the matching custom SumatraPDF executable and `pinloom-reader/v1`. The adapter reports `located`/`positionVerified: true` only after the reader applies the page-space selection and acknowledges it. A changed source, incompatible reader or active capture returns a failure. Reader startup uses a per-library `reader-profile` directory. Legacy page, search and rectangle anchors also open in the bundled reader.
 
-Legacy page navigation and annotated-copy previews use the custom reader's read-only `page-state` query when available, matching its executable and active PDF path. The query does not switch tabs. Readers without this bridge retain DDE verification. Legacy success continues to report `open_requested` with `positionVerified: false`; a page match alone does not prove a text search or rectangle display.
+Legacy page navigation and annotated-copy previews read the active PDF page through `page-state`. For a legacy text search, the saved page is the starting point. Pinloom reads the completed search result for the requested text through `search-state`. The reader reports the matching page or a search miss. Both queries use the paired executable, library profile and active PDF. Successful legacy opens return `open_requested` with `positionVerified: false`.
 
 ## Navigation evidence
 

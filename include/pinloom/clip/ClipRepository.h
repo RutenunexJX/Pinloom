@@ -90,7 +90,7 @@ ClipCaptureResult prepareTextClip(const QString &text, const ClipCapturePolicy &
 
 struct ClipCandidateQuery {
     QString text;
-    QString requiredTag;
+    QStringList requiredTags;
     bool identityOnly = false;
     bool tagOnly = false;
     bool includeSaved = true;
@@ -187,7 +187,9 @@ public:
     void pruneTemporaryHistory(const ClipCapturePolicy &policy, const QDateTime &now = {});
 
     QList<Clip> clips() const;
-    QList<Clip> temporaryClips() const;
+    QList<Clip> temporaryClips(int limit = -1) const;
+    int temporaryClipCount() const;
+    QStringList activeTags() const;
     QList<Clip> savedClips() const;
     QList<Clip> searchCandidates(const ClipCandidateQuery &query) const;
     std::optional<Clip> findClip(const QString &id) const;
@@ -212,7 +214,7 @@ private:
     bool rebuildAllMetadataIndexes();
     bool hasContentHash(const QString &contentHash) const;
     bool pruneTemporaryHistoryInternal(const ClipCapturePolicy &policy, const QDateTime &now);
-    QList<Clip> readClips(const QString &whereClause = {}) const;
+    QList<Clip> readClips(const QString &whereClause = {}, int limit = -1) const;
     Clip hydrateClip(QSqlQuery &query) const;
     void setLastError(const QString &message) const;
 

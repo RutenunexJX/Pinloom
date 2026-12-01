@@ -1028,14 +1028,49 @@ QList<Clip> SqliteClipRepository::clips() const
     return readClips();
 }
 
-QList<Clip> SqliteClipRepository::temporaryClips() const
+QList<Clip> SqliteClipRepository::temporaryClips(int limit) const
 {
-    return readClips(QStringLiteral("state = 'temporary'"));
+    return readClips(QStringLiteral("state = 'temporary'"), limit);
+}
+
+int SqliteClipRepository::temporaryClipCount() const
+{
+    QSqlQuery query(database_);
+    if (!query.exec(QStringLiteral("SELECT count(*) FROM clips WHERE state = 'temporary'")) || !query.next()) {
+        setLastError(query.lastError().text());
+        return -1;
+    }
+    return query.value(0).toInt();
 }
 
 QList<Clip> SqliteClipRepository::savedClips() const
 {
     return readClips(QStringLiteral("state = 'saved'"));
+}
+
+QStringList SqliteClipRepository::activeTags() const
+{
+    QStringList tags;
+    QSet<QString> seen;
+    QSqlQuery rows(database_);
+    rows.setForwardOnly(true);
+    if (rows.exec(QStringLiteral("SELECT tags FROM clips WHERE state <> 'deleted' AND tags <> '' "
+                                 "ORDER BY created_at, id"))) {
+        while (rows.next()) {
+            for (const auto &tag : listFromStorage(rows.value(0).toString())) {
+                const QString key = tag.toCaseFolded();
+                if (seen.contains(key)) continue;
+                seen.insert(key);
+                tags.append(tag);
+            }
+        }
+    }
+    if (rows.lastError().isValid()) {
+        setLastError(rows.lastError().text());
+        return {};
+    }
+    tags.sort(Qt::CaseInsensitive);
+    return tags;
 }
 
 QList<Clip> SqliteClipRepository::searchCandidates(const ClipCandidateQuery &candidate) const
@@ -1066,6 +1101,10 @@ QList<Clip> SqliteClipRepository::searchCandidates(const ClipCandidateQuery &can
                       .arg(columns, states.join(QStringLiteral(", ")));
     QVariantList bindings;
 
+    for (const QString &tag : candidate.requiredTags) {
+        sql += QStringLiteral(" AND c.id IN (SELECT clip_id FROM clip_tags WHERE tag_key = ?)");
+        bindings.append(normalizedIdentity(tag));
+    }
     if (candidate.emptyQuery) {
         sql += QStringLiteral(
             " ORDER BY c.pinned DESC, COALESCE(c.used_at, '') DESC, "
@@ -1075,12 +1114,6 @@ QList<Clip> SqliteClipRepository::searchCandidates(const ClipCandidateQuery &can
             bindings.append(candidate.limit);
         }
     } else if (candidate.identityOnly) {
-        if (!candidate.requiredTag.isEmpty()) {
-            sql += QStringLiteral(
-                " AND EXISTS (SELECT 1 FROM clip_tags t "
-                "WHERE t.clip_id = c.id AND t.tag_key = ?)");
-            bindings.append(candidate.requiredTag);
-        }
         if (!candidate.text.isEmpty()) {
             sql += QStringLiteral(
                 " AND EXISTS (SELECT 1 FROM clip_identities i "
@@ -1106,21 +1139,17 @@ QList<Clip> SqliteClipRepository::searchCandidates(const ClipCandidateQuery &can
         const bool hasFtsToken = std::any_of(candidate.text.cbegin(), candidate.text.cend(), [](QChar value) {
             return value.isLetterOrNumber();
         });
-        sql += QStringLiteral(" AND c.id IN (");
-        if (hasFtsToken) {
-            sql += QStringLiteral("SELECT clip_id FROM clip_fts WHERE clip_fts MATCH ? UNION ");
-            bindings.append(QStringLiteral("\"%1\"").arg(escapedFts));
-        }
         sql += QStringLiteral(
-            "SELECT id FROM clips WHERE "
-            "instr(lower(COALESCE(name, '')), ?) > 0 OR "
-            "instr(lower(COALESCE(aliases, '')), ?) > 0 OR "
-            "instr(lower(COALESCE(tags, '')), ?) > 0 OR "
-            "instr(lower(COALESCE(preview, '')), ?) > 0 OR "
-            "instr(lower(text), ?) > 0)");
+            " AND (instr(lower(c.name), ?) > 0 OR instr(lower(c.aliases), ?) > 0 OR "
+            "instr(lower(c.tags), ?) > 0 OR instr(lower(c.preview), ?) > 0 OR instr(lower(c.text), ?) > 0");
         for (int index = 0; index < 5; ++index) {
             bindings.append(candidate.text);
         }
+        if (hasFtsToken) {
+            sql += QStringLiteral(" OR c.id IN (SELECT clip_id FROM clip_fts WHERE clip_fts MATCH ?)");
+            bindings.append(QStringLiteral("\"%1\"").arg(escapedFts));
+        }
+        sql += QLatin1Char(')');
     }
 
     if (!candidate.emptyQuery && (candidate.identityOnly || candidate.tagOnly)) {
@@ -1345,10 +1374,20 @@ bool SqliteClipRepository::attachGlobalIdentityRegistry()
 bool SqliteClipRepository::rebuildGlobalIdentityRegistry()
 {
     QList<GlobalIdentityObject> objects;
-    for (const Clip &clip : clips()) {
-        objects.append(identityObjectForClip(clip));
+    QSqlQuery rows(database_);
+    rows.setForwardOnly(true);
+    if (rows.exec(QStringLiteral("SELECT id, name, aliases FROM clips WHERE state = 'saved'"))) {
+        while (rows.next()) {
+            Clip clip;
+            clip.id = rows.value(0).toString();
+            clip.name = rows.value(1).toString();
+            clip.aliases = identityListFromStorage(rows.value(2).toString());
+            clip.state = ClipState::Saved;
+            objects.append(identityObjectForClip(clip));
+        }
     }
-    if (!lastError_.isEmpty()) {
+    if (rows.lastError().isValid()) {
+        setLastError(rows.lastError().text());
         return false;
     }
     QString error;
@@ -1565,12 +1604,13 @@ bool SqliteClipRepository::pruneTemporaryHistoryInternal(const ClipCapturePolicy
 
     const QDateTime pruneAt = effectiveUtcNow(now);
     QSqlQuery deleteExpired(database_);
-    deleteExpired.prepare(QStringLiteral("DELETE FROM clips "
-                                         "WHERE state = ? "
-                                         "AND expires_at IS NOT NULL "
-                                         "AND expires_at <= ?"));
+    QString expiryCondition = QStringLiteral("expires_at <= ?");
+    if (policy.temporaryTtlSeconds > 0) expiryCondition += QStringLiteral(" OR created_at <= ?");
+    deleteExpired.prepare(QStringLiteral("DELETE FROM clips WHERE state = ? AND (%1)").arg(expiryCondition));
     deleteExpired.addBindValue(clipStateToString(ClipState::Temporary));
     deleteExpired.addBindValue(dateTimeToStorageValue(pruneAt));
+    if (policy.temporaryTtlSeconds > 0)
+        deleteExpired.addBindValue(dateTimeToStorageValue(pruneAt.addSecs(-policy.temporaryTtlSeconds)));
     if (!deleteExpired.exec()) {
         setLastError(deleteExpired.lastError().text());
         database_.rollback();
@@ -1613,7 +1653,7 @@ bool SqliteClipRepository::pruneTemporaryHistoryInternal(const ClipCapturePolicy
     return true;
 }
 
-QList<Clip> SqliteClipRepository::readClips(const QString &whereClause) const
+QList<Clip> SqliteClipRepository::readClips(const QString &whereClause, int limit) const
 {
     QList<Clip> results;
     if (!isOpen()) {
@@ -1629,8 +1669,10 @@ QList<Clip> SqliteClipRepository::readClips(const QString &whereClause) const
         sql += QStringLiteral(" WHERE ") + whereClause;
     }
     sql += QStringLiteral(" ORDER BY created_at ASC, id ASC");
+    if (limit >= 0) sql += QStringLiteral(" LIMIT %1").arg(limit);
 
     QSqlQuery query(database_);
+    query.setForwardOnly(true);
     if (!query.exec(sql)) {
         setLastError(query.lastError().text());
         return results;
@@ -1922,6 +1964,7 @@ bool InMemoryClipRepository::markClipUsed(const QString &id, const QDateTime &no
 void InMemoryClipRepository::pruneTemporaryHistory(const ClipCapturePolicy &policy, const QDateTime &now)
 {
     const QDateTime pruneAt = effectiveUtcNow(now);
+    const auto cutoff = policy.temporaryTtlSeconds > 0 ? pruneAt.addSecs(-policy.temporaryTtlSeconds) : QDateTime{};
     QSet<QString> removeIds;
     QList<Clip> retainedTemporaryClips;
 
@@ -1929,7 +1972,8 @@ void InMemoryClipRepository::pruneTemporaryHistory(const ClipCapturePolicy &poli
         if (clip.state != ClipState::Temporary) {
             continue;
         }
-        if (clip.expiresAt.isValid() && clip.expiresAt.toUTC() <= pruneAt) {
+        if ((clip.expiresAt.isValid() && clip.expiresAt <= pruneAt)
+            || (cutoff.isValid() && clip.createdAt.isValid() && clip.createdAt <= cutoff)) {
             removeIds.insert(clip.id);
             continue;
         }

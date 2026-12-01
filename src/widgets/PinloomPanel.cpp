@@ -1921,11 +1921,7 @@ bool PinloomPanel::activateOpenTarget(const PinloomOpenTarget &target)
     }
 
     if (isInboxResourceId(target.resourceId)) {
-        const QFileInfo fileInfo(target.location);
-        if (!fileInfo.exists() || !fileInfo.isFile()) {
-            updateStatus(tr("Inbox file no longer exists: %1").arg(target.location));
-            return false;
-        }
+        return openService_->open(target, this);
     }
 
     QUrl targetUrl = urlForLocation(target.location);

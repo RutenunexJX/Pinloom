@@ -129,7 +129,7 @@ QString normalizedInboxFilePath(const QString &filePath)
         return {};
     }
 
-    QString path = QFileInfo(trimmed).absoluteFilePath();
+    QString path = QDir::isAbsolutePath(trimmed) ? trimmed : QFileInfo(trimmed).absoluteFilePath();
     path = QDir::cleanPath(path);
     path.replace(QLatin1Char('\\'), QLatin1Char('/'));
     return path;

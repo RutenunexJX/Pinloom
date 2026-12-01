@@ -1,6 +1,6 @@
 # Paired SumatraPDF maintenance
 
-Pinloom 0.4.26 ships the SumatraPDF 3.6.1 `pinloom.2` reader with the
+Pinloom 0.4.27 ships the SumatraPDF 3.6.1 `pinloom.2` reader with the
 `deskgrid.pinloom/v1` integration. `integrations/sumatra/source.json` records
 the upstream and customized base revisions, base patch, final executable hash
 and complete source archive hash. The original PDF preview runtime uses the
@@ -11,8 +11,11 @@ published release's `reader/source/SumatraPDF-source.zip` contains the
 corresponding reader source and vendored dependencies. The 0.4.23 archive
 includes the DeskGrid changes and their generated Visual Studio projects.
 The 0.4.26 source archive includes the profile checks. The package also supplies
-`reader-profile.patch` for earlier source archives. Standalone Pinloom sends `pinloom-reader/v2` with its
-reader profile on each capability, selection and page-state request. An empty
+`reader-profile.patch` for earlier source archives. The 0.4.27 source archive includes
+the `reader-search.patch` overlay, which updates
+the Find box when forwarding a search and reports completed text matches through `search-state`.
+Standalone Pinloom sends `pinloom-reader/v2` with its reader profile on each capability,
+selection, page-state and search-state request. An empty
 profile selects a reader launched with its default application data directory.
 The reader checks its own profile before handling the request. DeskGrid's
 in-process `pinloom-reader/v1` contract continues to use its private node session.
@@ -109,7 +112,7 @@ annotation keeps the same frame alive for the user to finish. Concurrent readers
 profile slots. Capture drafts are recoverable in their slot under **deskgrid-reader-profiles**.
 
 Build the reader from the source archive recorded above. The package also supplies
-`reader/source/Build-DeskGridReader.ps1`, `reader-profile.patch` and its `deskgrid` files. From the Pinloom
+`reader/source/Build-DeskGridReader.ps1`, `reader-profile.patch`, `reader-search.patch` and its `deskgrid` files. From the Pinloom
 checkout, use an isolated build directory.
 
 ~~~powershell

@@ -273,7 +273,9 @@ AnchorLibraryOperationResult AnchorLibraryArchiveService::exportJson(const QStri
         return failedArchiveResult(QStringLiteral("Unable to create the archive directory"));
     }
     QJsonArray resources;
-    const QList<Resource> library = allResources();
+    QString readError;
+    const QList<Resource> library = repository_.allResources(&readError);
+    if (!readError.isEmpty()) return failedArchiveResult(readError);
     for (const Resource &resource : library) {
         QJsonObject object = resourceToJson(resource);
         const auto usage = repository_.resourceUsage(resource.id);
@@ -439,26 +441,6 @@ AnchorLibraryOperationResult AnchorLibraryArchiveService::createAutomaticBackup(
         QFile::remove(backups.at(index).absoluteFilePath());
     }
     return {true, 1, 0, QStringLiteral("Created automatic SQLite backup")};
-}
-
-QList<Resource> AnchorLibraryArchiveService::allResources() const
-{
-    SearchQuery query;
-    query.limit = 0;
-    query.includeDeleted = true;
-    QList<Resource> resources;
-    QSet<QString> seen;
-    for (const SearchResult &result : repository_.search(query)) {
-        if (!seen.contains(result.resource.id)) {
-            seen.insert(result.resource.id);
-            const auto resource = repository_.findResource(result.resource.id);
-            if (resource) resources.append(*resource);
-        }
-    }
-    std::sort(resources.begin(), resources.end(), [](const Resource &left, const Resource &right) {
-        return left.id < right.id;
-    });
-    return resources;
 }
 
 QString AnchorLibraryArchiveService::automaticBackupPath(const QString &directoryPath,

@@ -56,6 +56,7 @@ struct PinloomOpenTarget {
     int resultRow = -1;
     double score = 0.0;
     std::optional<Anchor> anchor;
+    QString operationId;
 };
 
 struct PinloomClipSaveRequest {
