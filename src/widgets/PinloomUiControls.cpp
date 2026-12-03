@@ -19,8 +19,6 @@
 #include <QRegularExpression>
 #include <QScrollArea>
 #include <QScrollBar>
-#include <QScreen>
-#include <QScroller>
 #include <QSettings>
 #include <QSpinBox>
 #include <QSplitter>
@@ -42,7 +40,6 @@
 #include "ElaMenu.h"
 #include "ElaMenuBar.h"
 #include "ElaMessageBar.h"
-#include "ElaNavigationBar.h"
 #include "ElaPlainTextEdit.h"
 #include "ElaPushButton.h"
 #include "ElaScrollArea.h"
@@ -367,84 +364,6 @@ private:
     }
 };
 
-class NavigationPopup final : public QFrame {
-public:
-    NavigationPopup(QToolButton *button, QMenu *routes) : QFrame(button, Qt::Popup), button_(button) {
-        setAttribute(Qt::WA_DeleteOnClose);
-        setObjectName(QStringLiteral("commandNavigationPopup"));
-        setProperty("pinloomRole", QStringLiteral("panel"));
-        setAccessibleName(tr("Navigate Pinloom"));
-        auto *layout = new QVBoxLayout(this);
-        layout->setContentsMargins(4, 4, 4, 4);
-        auto *bar = new ElaNavigationBar(this);
-        bar->setObjectName(QStringLiteral("pinloomNavigationBar"));
-        bar->setProperty("pinloomActionNavigation", true);
-        bar->setUserInfoCardVisible(false);
-        bar->setIsAllowPageOpenInNewWindow(false);
-        bar->setNavigationBarWidth(qMax(210, fontMetrics().horizontalAdvance(tr("All items")) + 90));
-        bar->setDisplayMode(ElaNavigationType::Maximal, false);
-        layout->addWidget(bar);
-        for (auto *action : routes->actions()) {
-            auto *page = new QWidget(bar);
-            page->hide();
-            bar->addPageNode(action->text(), page, ElaIconType::MagnifyingGlass);
-            routes_.insert(page->property("ElaPageKey").toString(), action);
-        }
-        view_ = bar->findChild<QTreeView *>();
-        Q_ASSERT(view_);
-        view_->setAccessibleName(tr("Pinloom destinations"));
-        view_->setProperty("pinloomActionNavigation", true);
-        view_->setAccessibleDescription(tr("Use Up and Down to select, Enter to navigate, Escape to cancel."));
-        view_->setAnimated(true);
-        view_->setFocusPolicy(Qt::StrongFocus);
-        view_->setSelectionMode(QAbstractItemView::SingleSelection);
-        view_->installEventFilter(this);
-        QScroller::ungrabGesture(view_->viewport());
-        // ElaNavigationView owns an overlay mapped to its existing scrollbar.
-        // Replacing that bar would invalidate the overlay's source pointer.
-        for (auto *scroll : view_->findChildren<ElaScrollBar *>()) {
-            scroll->setIsAnimation(false);
-            scroll->setSmoothWheelEnabled(true);
-            scroll->setWheelAnimationDuration(160);
-        }
-        new PrecisionWheelRouter(view_);
-        connect(bar, &ElaNavigationBar::navigationNodeClicked, this,
-            [this](ElaNavigationType::NavigationNodeType, const QString &key, bool) { activate(key); });
-        resize(bar->width() + 8, qMax(260, routes->actions().size() * qMax(40, view_->fontMetrics().height() + 12) + 16));
-    }
-    void open() {
-        const auto available = button_->screen()->availableGeometry();
-        auto position = button_->mapToGlobal(QPoint(0, button_->height()));
-        position.setX(qBound(available.left(), position.x(), qMax(available.left(), available.right() - width() + 1)));
-        position.setY(qBound(available.top(), position.y(), qMax(available.top(), available.bottom() - height() + 1)));
-        move(position);
-        show();
-        view_->setCurrentIndex(view_->model()->index(0, 0));
-        view_->setFocus(Qt::PopupFocusReason);
-    }
-protected:
-    bool eventFilter(QObject *object, QEvent *event) override {
-        if (object == view_ && event->type() == QEvent::KeyPress) {
-            auto *key = static_cast<QKeyEvent *>(event);
-            if (key->key() == Qt::Key_Return || key->key() == Qt::Key_Enter || key->key() == Qt::Key_Space) {
-                activate(view_->currentIndex().data(Qt::UserRole).toString());
-                return true;
-            }
-            if (key->key() == Qt::Key_Escape) { close(); button_->setFocus(); return true; }
-        }
-        return QFrame::eventFilter(object, event);
-    }
-private:
-    void activate(const QString &key) {
-        auto action = routes_.value(key);
-        if (!action || !action->isEnabled()) return;
-        close();
-        action->trigger();
-    }
-    QToolButton *button_;
-    QTreeView *view_ = nullptr;
-    QHash<QString, QPointer<QAction>> routes_;
-};
 } // namespace
 #endif
 
@@ -475,18 +394,6 @@ bool Dialog::nativeEvent(const QByteArray &type, void *message, qintptr *result)
     }
 #endif
     return QDialog::nativeEvent(type, message, result);
-}
-void installNavigation(QToolButton *button, QMenu *routes) {
-    button->setMenu(routes);
-#ifdef PINLOOM_ENABLE_ELA
-    if (usesEla()) {
-        button->setMenu(nullptr);
-        button->setPopupMode(QToolButton::DelayedPopup);
-        QObject::connect(button, &QToolButton::clicked, button, [button, routes] {
-            (new NavigationPopup(button, routes))->open();
-        });
-    }
-#endif
 }
 void FormLayout::addRow(const QString &text, QWidget *field) {
     auto *caption = label(text, parentWidget());

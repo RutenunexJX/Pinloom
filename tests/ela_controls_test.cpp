@@ -438,45 +438,17 @@ private slots:
             QVERIFY(!QApplication::activePopupWidget());
         }
     }
-    void realSurfacesAndNavigation() {
+    void realSurfaces() {
         QVERIFY(QRawFont::fromFont(QFont(QStringLiteral("Font Awesome 6 Free"), 12)).supportsCharacter(0xf002));
         PinloomCommandPanel command;
-        command.setCommandText("clip ");
         command.show();
-        auto *navigation = command.findChild<QToolButton *>("commandNavigationButton");
-        QVERIFY(navigation && navigation->inherits("ElaToolButton"));
-        navigation->click();
-        auto *navigationPopup = QApplication::activePopupWidget();
-        QVERIFY(navigationPopup);
-        QVERIFY(navigationPopup->findChild<QWidget *>("pinloomNavigationBar")->inherits("ElaNavigationBar"));
-        auto *destinations = navigationPopup->findChild<QTreeView *>();
-        QVERIFY(destinations && destinations->model()->rowCount() == 5);
-        QCOMPARE(destinations->model()->index(1, 0).data().toString(), QStringLiteral("Anchor"));
-        snapshot(*navigationPopup, "navigation");
-        QTest::keyClick(destinations, Qt::Key_Down);
-        QTest::keyClick(destinations, Qt::Key_Return);
+        QVERIFY(!command.findChild<QToolButton *>("commandNavigationButton"));
+        auto *commandEdit = command.findChild<QLineEdit *>("commandSearchEdit");
+        QVERIFY(commandEdit && commandEdit->inherits("ElaLineEdit"));
+        snapshot(command, "command");
+        QTest::keyClicks(commandEdit, QStringLiteral("anchor "));
         QCOMPARE(command.commandText(), QStringLiteral("anchor "));
         QCOMPARE(command.theme(), PinloomCommandTheme::Anchor);
-        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-        navigation->click();
-        auto *cancelPopup = QApplication::activePopupWidget();
-        QVERIFY(cancelPopup);
-        QTest::keyClick(cancelPopup->findChild<QTreeView *>(), Qt::Key_Escape);
-        QCOMPARE(command.commandText(), QStringLiteral("anchor "));
-        QVERIFY(!QApplication::activePopupWidget());
-        const QStringList routes = {QString(), "anchor ", "clip ", "inbox ", "library "};
-        for (int row = 0; row < routes.size(); ++row) {
-            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-            navigation->click();
-            auto *popup = QApplication::activePopupWidget();
-            QVERIFY(popup);
-            auto *view = popup->findChild<QTreeView *>();
-            view->setCurrentIndex(view->model()->index(row, 0));
-            QTest::keyClick(view, Qt::Key_Return);
-            QCOMPARE(command.commandText(), routes.at(row));
-        }
-        command.setCommandText(QStringLiteral("anchor "));
-        snapshot(command, "command");
 
         Clip clip;
         clip.id = "fixture";
@@ -606,7 +578,7 @@ private slots:
         const QString longTag = QStringLiteral("specification-") + QString(180, QLatin1Char('x'));
         resource.tags = {QStringLiteral("hardware"), QStringLiteral("review"), longTag};
         resource.kind = ResourceKind::Pdf;
-        resource.location = QStringLiteral("E:/Reference/") + QString(220, QLatin1Char('x')) + QStringLiteral("/clock.pdf");
+        resource.location = QStringLiteral("E:/Reference/Clocking/clock-specification.pdf");
         Anchor anchor;
         anchor.id = QStringLiteral("ela-library-anchor");
         anchor.name = QStringLiteral("PLL jitter budget");
@@ -616,26 +588,53 @@ private slots:
         anchor.targetApp = QStringLiteral("SumatraPDF");
         anchor.locatorType = QStringLiteral("sumatrapdf.page");
         anchor.locatorJson = QStringLiteral("{\"page\":12}");
-        resource.anchors = {anchor};
+        Anchor timing = anchor;
+        timing.id = QStringLiteral("ela-library-timing");
+        timing.name = QStringLiteral("Timing constraints");
+        timing.aliases = {QStringLiteral("setup-hold")};
+        timing.tags = {QStringLiteral("timing")};
+        timing.locatorJson = QStringLiteral("{\"page\":18}");
+        resource.anchors = {anchor, timing};
         QVERIFY(repository.upsertResource(resource));
+        Resource board;
+        board.id = QStringLiteral("ela-board-fixture");
+        board.title = QStringLiteral("Board integration guide");
+        board.tags = {QStringLiteral("integration")};
+        board.kind = ResourceKind::Pdf;
+        board.location = QStringLiteral("E:/Reference/") + QString(220, QLatin1Char('x')) + QStringLiteral("/board.pdf");
+        Anchor ports = anchor;
+        ports.id = QStringLiteral("ela-library-ports");
+        ports.name = QStringLiteral("Clock inputs");
+        ports.aliases.clear();
+        ports.tags = {QStringLiteral("interfaces")};
+        ports.targetFile = board.location;
+        ports.locatorJson = QStringLiteral("{\"page\":4}");
+        board.anchors = {ports};
+        QVERIFY(repository.upsertResource(board));
         AnchorLibraryManagementService management(repository);
         AnchorLibraryWindowOptions options;
         options.repository = &repository;
         options.managementService = &management;
         options.filesProvider = [&] {
-            AnchorLibraryFile file;
-            file.resource = repository.findResource(resource.id).value();
-            for (const auto &entry : file.resource.anchors) file.anchors.append({resource.id, entry});
-            return QList<AnchorLibraryFile>{file};
+            QList<AnchorLibraryFile> files;
+            for (const auto &id : {resource.id, board.id}) {
+                AnchorLibraryFile file;
+                file.resource = repository.findResource(id).value();
+                for (const auto &entry : file.resource.anchors) file.anchors.append({id, entry});
+                files.append(file);
+            }
+            return files;
         };
         int opens = 0;
         options.anchorJumpHandler = [&](const auto &, const auto &, QString *) { ++opens; return true; };
-        options.locatorPreviewHandler = [](const auto &, const auto &, QString *) {
+        QString previewedId;
+        options.locatorPreviewHandler = [&](const auto &, const AnchorLibraryAnchor &entry, QString *) {
+            previewedId = entry.anchor.id;
             QPixmap image(280, 180);
             image.fill(pinloomVisualTokens(activePinloomVisualScheme()).hoverSurface);
             QPainter painter(&image);
             painter.setPen(pinloomVisualTokens(activePinloomVisualScheme()).text);
-            painter.drawText(image.rect(), Qt::AlignCenter, QStringLiteral("PDF locator preview · Page 12"));
+            painter.drawText(image.rect(), Qt::AlignCenter, entry.anchor.name);
             return image;
         };
         AnchorLibraryWindow window(options);
@@ -643,7 +642,22 @@ private slots:
         window.show();
         window.activateWindow();
         QCoreApplication::processEvents();
-        QTRY_VERIFY(window.findChild<AnchorLocatorPreviewWidget *>()->hasScreenshot());
+        auto *locator = window.findChild<AnchorLocatorPreviewWidget *>();
+        auto *previewTitle = window.findChild<QLabel *>("anchorLibraryInspectorTitle");
+        auto *previewLocation = window.findChild<QLabel *>("anchorLibraryInspectorLocation");
+        QVERIFY(locator && previewTitle && previewLocation);
+        QVERIFY(window.selectIdentity(board.id, ports.id));
+        QTRY_COMPARE(previewedId, ports.id);
+        QCOMPARE(previewTitle->text(), ports.name);
+        QVERIFY(!previewLocation->wordWrap());
+        QCOMPARE(previewLocation->toolTip(), previewLocation->text());
+        QVERIFY(previewLocation->text().contains(QStringLiteral("board.pdf")));
+        QVERIFY(window.selectIdentity(resource.id, timing.id));
+        QTRY_COMPARE(previewedId, timing.id);
+        QCOMPARE(previewTitle->text(), timing.name);
+        QVERIFY(window.selectIdentity(resource.id, anchor.id));
+        QTRY_VERIFY(locator->hasScreenshot());
+        QCOMPARE(previewTitle->text(), anchor.name);
         QVERIFY(!window.findChild<QWidget *>("pinloomNoticeBar"));
         const auto iconFont = QRawFont::fromFont(QFont(QStringLiteral("Font Awesome 6 Free"), 12));
         for (const auto *name : {"anchorLibraryRefreshButton", "anchorLibraryTrashButton", "anchorLibraryRestoreButton",
@@ -658,7 +672,6 @@ private slots:
             {"anchorLibraryFilesCard", "ElaScrollPageArea"},
             {"anchorLibraryAnchorsCard", "ElaScrollPageArea"},
             {"anchorLibraryPreviewCard", "ElaScrollPageArea"},
-            {"anchorLibraryFilterDrawer", "ElaDrawerArea"},
             {"anchorLibraryActionBar", "ElaToolBar"},
             {"anchorLibraryStatusBar", "ElaStatusBar"},
             {"anchorLibraryFileTable", "ElaTableView"},
@@ -679,20 +692,47 @@ private slots:
         QVERIFY(files->isColumnHidden(2));
         QVERIFY(anchors->isColumnHidden(4));
         QVERIFY(!filters->isVisible());
+        QCOMPARE(window.visibleFileCount(), 2);
+        QCOMPARE(window.visibleAnchorCount(), 2);
+        const auto bounds = [&window](QWidget *w) {
+            return QRect(w->mapTo(&window, QPoint()), w->size());
+        };
+        QVERIFY(bounds(files).right() < bounds(anchors).left());
+        QVERIFY(bounds(anchors).bottom() < bounds(locator).top());
+        auto *open = window.findChild<QToolButton *>("anchorLibraryOpenButton");
+        auto *enlarge = window.findChild<QToolButton *>("anchorLibraryPreviewButton");
+        QVERIFY(bounds(open).bottom() < bounds(locator).top());
+        QVERIFY(bounds(enlarge).contains(QPoint(bounds(enlarge).center().x(), bounds(open).center().y())));
+        snapshot(window, "anchor-library-wide");
         details->click();
         QVERIFY(!files->isColumnHidden(2));
         QVERIFY(!anchors->isColumnHidden(4));
-        QCOMPARE(files->item(0, 2)->text(), QDir::toNativeSeparators(resource.location));
+        QVERIFY(window.selectIdentity(board.id, ports.id));
+        QCOMPARE(files->item(files->currentRow(), 2)->text(), QDir::toNativeSeparators(board.location));
+        QVERIFY(window.selectIdentity(resource.id, anchor.id));
         details->click();
         toggle->click();
         QTRY_VERIFY(filters->isVisible());
         auto *fileTags = window.findChild<QComboBox *>("anchorLibraryTagFilterCombo");
         fileTags->setCurrentIndex(fileTags->findData(longTag));
-        window.resize(920, 700);
+        window.resize(800, 480);
         QCoreApplication::processEvents();
-        QCOMPARE(window.width(), 920);
+        QCOMPARE(window.size(), QSize(800, 480));
+        auto *save = window.findChild<QToolButton *>("anchorLibrarySaveButton");
+        auto *directory = window.findChild<QLineEdit *>("anchorLibraryDirectoryFilterEdit");
+        QVERIFY(save && directory);
+        for (auto *control : QList<QWidget *>{query, directory, open, enlarge, save}) {
+            QVERIFY(control->isVisible());
+            QVERIFY2(window.rect().contains(bounds(control)), qPrintable(control->objectName()));
+        }
+        QVERIFY(bounds(directory).bottom() < bounds(anchors).top());
+        QVERIFY(bounds(anchors).bottom() < bounds(open).top());
+        QVERIFY(bounds(enlarge).bottom() < bounds(save).top());
+        QTRY_VERIFY(bounds(previewTitle).right() < bounds(locator).left());
+        QTRY_VERIFY(locator->visibleRegion().boundingRect().height() >= 48);
+        snapshot(window, "anchor-library-small-filters");
         QCOMPARE(window.visibleFileCount(), 1);
-        QCOMPARE(fileTags->toolTip(), longTag);
+        QCOMPARE(fileTags->toolTip(), QStringLiteral("File tag · %1").arg(longTag));
         window.resize(1100, 700);
         fileTags->setCurrentIndex(fileTags->findData(QStringLiteral("hardware")));
         QVERIFY(toggle->text().contains(QStringLiteral("1 active")));
@@ -704,8 +744,18 @@ private slots:
         window.resize(920, 600);
         QCoreApplication::processEvents();
         QCOMPARE(window.width(), 920);
-        QCOMPARE(files->horizontalScrollBar()->maximum(), 0);
-        QCOMPARE(anchors->horizontalScrollBar()->maximum(), 0);
+        QVERIFY(bounds(files).right() < bounds(anchors).left());
+        QVERIFY(bounds(anchors).bottom() < bounds(locator).top());
+        for (auto *table : {files, anchors}) {
+            int lastColumn = table->columnCount() - 1;
+            while (lastColumn > 0 && table->isColumnHidden(lastColumn)) --lastColumn;
+            const auto first = table->model()->index(0, 0);
+            const auto last = table->model()->index(0, lastColumn);
+            QVERIFY(table->viewport()->rect().intersects(table->visualRect(first)));
+            table->scrollTo(last);
+            QTRY_VERIFY(table->viewport()->rect().intersects(table->visualRect(last)));
+            table->scrollTo(first);
+        }
         QVERIFY(anchors->rowHeight(0) <= qMax(40, anchors->fontMetrics().height() + 18));
         anchors->setFocus();
         QTest::keyClick(anchors, Qt::Key_F, Qt::ControlModifier);
@@ -714,16 +764,15 @@ private slots:
         auto *refresh = window.findChild<QToolButton *>("anchorLibraryRefreshButton");
         QVERIFY(trash && refresh);
         QTest::keyClick(query, Qt::Key_Tab);
+        QTRY_VERIFY(toggle->hasFocus());
+        QTest::keyClick(toggle, Qt::Key_Tab);
         QTRY_VERIFY(trash->hasFocus());
         QTest::keyClick(trash, Qt::Key_Tab);
         QTRY_VERIFY(refresh->hasFocus());
-        QTest::keyClick(refresh, Qt::Key_Tab);
-        QTRY_VERIFY(toggle->hasFocus());
         snapshot(window, "anchor-library-compact");
         anchors->setFocus();
         QTest::keyClick(anchors, Qt::Key_Return);
         QCOMPARE(opens, 1);
-        auto *open = window.findChild<QToolButton *>("anchorLibraryOpenButton");
         QVERIFY(open->isEnabled());
         auto *accessible = QAccessible::queryAccessibleInterface(open);
         QVERIFY(accessible && !accessible->text(QAccessible::Name).isEmpty());
@@ -731,17 +780,32 @@ private slots:
         window.setFilterText(QStringLiteral("unmatched fixture query"));
         QCOMPARE(window.visibleFileCount(), 0);
         QVERIFY(window.findChild<QLabel *>("anchorLibraryFileEmptyState")->isVisible());
+        QVERIFY(!window.findChild<QWidget *>("anchorLibraryPreviewCard")->isVisible());
+        QVERIFY(!window.findChild<QWidget *>("anchorLibraryAnchorsCard")->isVisible());
+        QTRY_VERIFY(bounds(window.findChild<QWidget *>("anchorLibraryFilesCard")).width() > window.width() * 0.9);
         QVERIFY(!open->isEnabled());
+        QVERIFY(!locator->isVisible());
         snapshot(window, "anchor-library-empty");
         window.setFilterText({});
-        QCOMPARE(window.visibleAnchorCount(), 1);
+        QCOMPARE(window.visibleAnchorCount(), 2);
+        QVERIFY(window.findChild<QWidget *>("anchorLibraryPreviewCard")->isVisible());
         QVERIFY(open->isEnabled());
-        window.findChild<QToolButton *>("anchorLibraryPreviewButton")->click();
+        enlarge->click();
         QTRY_VERIFY(window.findChild<QDialog *>("anchorLocatorExpandedPreview"));
         auto *preview = window.findChild<QDialog *>("anchorLocatorExpandedPreview");
         QVERIFY(preview->findChild<QScrollArea *>("anchorLocatorExpandedPreviewScroll")->inherits("ElaScrollArea"));
         QVERIFY(preview->findChild<QLabel *>("anchorLocatorExpandedPreviewImage")->inherits("ElaText"));
         preview->close();
+        QVERIFY(!save->isEnabled());
+        files->item(files->currentRow(), 1)->setText(QStringLiteral("pending file alias"));
+        anchors->item(anchors->currentRow(), 1)->setText(QStringLiteral("pending anchor alias"));
+        window.setFilterText(QStringLiteral("no matching entry"));
+        QCOMPARE(window.visibleFileCount(), 0);
+        QVERIFY(save->isEnabled());
+        QCOMPARE(save->text(), QStringLiteral("Save changes (2)"));
+        save->click();
+        QCOMPARE(repository.findResource(resource.id)->aliases, QStringList{"pending file alias"});
+        QVERIFY(!save->isEnabled());
     }
     void commandPanelOmitsPdfCaptureActions() {
         PinloomMainWindow host;
@@ -753,19 +817,6 @@ private slots:
             QVERIFY(!panel->findChild<QWidget *>(QString::fromLatin1(name)));
         QVERIFY(!panel->findChild<QLabel *>(QStringLiteral("commandVersionLabel")));
         snapshot(host, "command-without-pdf-capture-actions");
-    }
-    void navigationParentTeardownWithVisiblePopup() {
-        for (int repeat = 0; repeat < 8; ++repeat) {
-            auto command = std::make_unique<PinloomCommandPanel>();
-            command->show();
-            command->findChild<QToolButton *>("commandNavigationButton")->click();
-            QVERIFY(QApplication::activePopupWidget());
-            applyPinloomVisualTheme(*qApp, repeat % 2 ? PinloomVisualScheme::Dark : PinloomVisualScheme::Light);
-            command.reset();
-            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-            QVERIFY(!QApplication::activePopupWidget());
-        }
-        applyPinloomVisualTheme(*qApp, scheme_);
     }
 };
 

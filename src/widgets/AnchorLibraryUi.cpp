@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QDialogButtonBox>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QPushButton>
@@ -44,6 +45,20 @@ QLabel *text(const QString &value, QWidget *parent, bool heading)
     result->setMinimumWidth(0);
     result->setWordWrap(true);
     return result;
+}
+
+QHBoxLayout *sectionHeader(QWidget *card, QLabel *caption)
+{
+    auto *body = qobject_cast<QVBoxLayout *>(card->layout());
+    body->removeWidget(caption);
+    body->setContentsMargins(12, 8, 12, 10);
+    body->setSpacing(6);
+    auto *header = new QHBoxLayout;
+    header->setSpacing(4);
+    header->addWidget(caption);
+    header->addStretch();
+    body->insertLayout(0, header);
+    return header;
 }
 
 QWidget *page(QWidget *header, QWidget *content, QWidget *footer, QWidget *parent)

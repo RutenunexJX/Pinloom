@@ -24,6 +24,13 @@ struct PdfLocatorGeometry {
     QRectF rectangle;
 };
 
+QString expandedPreviewTitle(const Anchor &anchor)
+{
+    const QString name = anchor.name.trimmed();
+    return name.isEmpty() ? AnchorLocatorPreviewWidget::tr("Anchor preview")
+                          : AnchorLocatorPreviewWidget::tr("Anchor preview - %1").arg(name);
+}
+
 PdfLocatorGeometry pdfLocatorGeometry(const Anchor &anchor)
 {
     PdfLocatorGeometry geometry;
@@ -62,11 +69,17 @@ AnchorLocatorPreviewWidget::AnchorLocatorPreviewWidget(QWidget *parent)
     setFocusPolicy(Qt::StrongFocus);
 }
 
-void AnchorLocatorPreviewWidget::setLocator(const Resource &resource, const Anchor &anchor)
+void AnchorLocatorPreviewWidget::setLocator(const Resource &resource, const Anchor &anchor,
+                                            const QString &previewKey)
 {
-    closeExpandedPreview();
     resource_ = resource;
     anchor_ = anchor;
+    if (!previewKey.isEmpty() && previewKey_ == previewKey) {
+        if (expandedPreviewDialog_) expandedPreviewDialog_->setWindowTitle(expandedPreviewTitle(anchor));
+        return;
+    }
+    previewKey_ = previewKey;
+    closeExpandedPreview();
     screenshot_ = {};
     errorMessage_.clear();
     unsetCursor();
@@ -104,6 +117,7 @@ void AnchorLocatorPreviewWidget::clearPreview()
     closeExpandedPreview();
     resource_ = {};
     anchor_ = {};
+    previewKey_.clear();
     screenshot_ = {};
     errorMessage_.clear();
     unsetCursor();
@@ -123,9 +137,7 @@ bool AnchorLocatorPreviewWidget::showExpandedPreview()
         auto *dialog = new Ui::Dialog(window());
         dialog->setObjectName(QStringLiteral("anchorLocatorExpandedPreview"));
         dialog->setAttribute(Qt::WA_DeleteOnClose);
-        dialog->setWindowTitle(anchor_.name.trimmed().isEmpty()
-                                   ? tr("Anchor preview")
-                                   : tr("Anchor preview - %1").arg(anchor_.name.trimmed()));
+        dialog->setWindowTitle(expandedPreviewTitle(anchor_));
         dialog->resize(960, 640);
 
         auto *layout = new QVBoxLayout(dialog);

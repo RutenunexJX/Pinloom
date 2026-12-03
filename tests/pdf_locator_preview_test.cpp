@@ -23,6 +23,7 @@
 #include <QJsonArray>
 #include <QDateTime>
 #include <QScopeGuard>
+#include <QPointer>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QTest>
@@ -157,6 +158,7 @@ private slots:
     void legacyRegionMatchesNavigation_data();
     void legacyRegionMatchesNavigation();
     void duplicateRequestReusesRenderAndExpands();
+    void selectionChangeDuringCaptureDiscardsOldPreview();
     void selectionKeepsOnlyLatestPendingPreview();
     void changedInputDoesNotReuseActiveRender_data();
     void changedInputDoesNotReuseActiveRender();
@@ -508,7 +510,7 @@ void PdfLocatorPreviewTest::pairedReaderIsolatesProfileState()
 void PdfLocatorPreviewTest::duplicateRequestReusesRenderAndExpands()
 {
     PreviewFixture fixture;
-    QVERIFY(fixture.initialize(1));
+    QVERIFY(fixture.initialize(2));
     AnchorLibraryWindow window(fixture.windowOptions());
     window.show();
     QTRY_COMPARE(fixture.started(1), 1);
@@ -518,12 +520,53 @@ void PdfLocatorPreviewTest::duplicateRequestReusesRenderAndExpands()
     auto *preview = window.findChild<AnchorLocatorPreviewWidget *>();
     QVERIFY(preview);
     QTRY_VERIFY(preview->hasScreenshot());
-    auto *expanded = window.findChild<QDialog *>(QStringLiteral("anchorLocatorExpandedPreview"));
+    const QPointer<QDialog> expanded = window.findChild<QDialog *>(QStringLiteral("anchorLocatorExpandedPreview"));
     QVERIFY(expanded);
     QVERIFY(expanded->isVisible());
+    fixture.resource.anchors[0].name = QStringLiteral("Renamed page");
+    window.refreshLibrary();
+    QVERIFY(expanded && expanded->isVisible());
+    QVERIFY(expanded->windowTitle().contains(QStringLiteral("Renamed page")));
+    QVERIFY(window.previewSelectedAnchor());
+    QCOMPARE(window.findChild<QDialog *>(QStringLiteral("anchorLocatorExpandedPreview")), expanded.data());
     QCOMPARE(fixture.started(1), 1);
     QCOMPARE(fixture.count(QStringLiteral("overlap-*")), 0);
     QCOMPARE(fixture.count(QStringLiteral("finished-*")), 1);
+    QVERIFY(window.selectIdentity(fixture.resource.id, fixture.resource.anchors[1].id));
+    QVERIFY(!expanded || !expanded->isVisible());
+    QVERIFY(!preview->hasScreenshot());
+}
+
+void PdfLocatorPreviewTest::selectionChangeDuringCaptureDiscardsOldPreview()
+{
+    PreviewFixture fixture;
+    QVERIFY(fixture.initialize(2));
+    fixture.resource.kind = ResourceKind::File;
+    fixture.resource.location = fixture.directory.filePath(QStringLiteral("document.txt"));
+    for (Anchor &anchor : fixture.resource.anchors) {
+        anchor.targetFile = fixture.resource.location;
+        anchor.locatorType = QStringLiteral("text.line");
+    }
+    auto options = fixture.windowOptions();
+    AnchorLibraryWindow *activeWindow = nullptr;
+    bool selectionChanged = false;
+    options.locatorPreviewHandler = [&](const AnchorLibraryFile &, const AnchorLibraryAnchor &, QString *) {
+        activeWindow->refreshLibrary();
+        selectionChanged = activeWindow->selectIdentity(fixture.resource.id, fixture.resource.anchors[1].id);
+        QPixmap image(24, 24);
+        image.fill(Qt::green);
+        return image;
+    };
+    AnchorLibraryWindow window(options);
+    activeWindow = &window;
+    window.show();
+    QVERIFY(window.selectIdentity(fixture.resource.id, fixture.resource.anchors[0].id));
+    QVERIFY(!window.previewSelectedAnchor());
+    QVERIFY(selectionChanged);
+    const auto *preview = window.findChild<AnchorLocatorPreviewWidget *>();
+    QVERIFY(preview);
+    QVERIFY(!preview->hasScreenshot());
+    QVERIFY(!window.findChild<QDialog *>(QStringLiteral("anchorLocatorExpandedPreview")));
 }
 
 void PdfLocatorPreviewTest::selectionKeepsOnlyLatestPendingPreview()

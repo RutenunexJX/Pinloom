@@ -1114,7 +1114,6 @@ PinloomCommandPanel::PinloomCommandPanel(PinloomCommandPanelOptions options, QWi
     commandEdit_->setAccessibleName(tr("Pinloom command and search"));
     commandEdit_->setAccessibleDescription(
         tr("Search Pinloom or enter a command. Use Up and Down to navigate results."));
-    commandEdit_->setPlaceholderText(tr("Search Anchor, Clip, Inbox, or File"));
     commandEdit_->setClearButtonEnabled(true);
     commandEdit_->setAcceptDrops(true);
     commandEdit_->setFixedHeight(visualMetrics.primaryControlHeight);
@@ -1169,28 +1168,6 @@ PinloomCommandPanel::PinloomCommandPanel(PinloomCommandPanelOptions options, QWi
     inputRow->setContentsMargins(0, 0, 0, 0);
     inputRow->setSpacing(8);
     inputRow->addWidget(commandEdit_, 1);
-    auto *navigation = Ui::toolButton(this);
-    navigation->setObjectName(QStringLiteral("commandNavigationButton"));
-    navigation->setText(tr("Navigate"));
-    navigation->setAccessibleName(tr("Navigate Pinloom"));
-    navigation->setToolTip(tr("Choose a search namespace"));
-    navigation->setPopupMode(QToolButton::InstantPopup);
-    navigation->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    auto *navigationMenu = Ui::menu(navigation);
-    navigationMenu->setObjectName(QStringLiteral("commandNavigationMenu"));
-    const QList<QPair<QString, QString>> destinations = {
-        {tr("All items"), QString()}, {tr("Anchor"), QStringLiteral("anchor ")},
-        {tr("Clip"), QStringLiteral("clip ")}, {tr("Inbox"), QStringLiteral("inbox ")},
-        {tr("Library"), QStringLiteral("library ")}};
-    for (const auto &destination : destinations) {
-        auto *action = navigationMenu->addAction(destination.first);
-        connect(action, &QAction::triggered, this, [this, destination] {
-            setCommandText(destination.second);
-            focusCommand();
-        });
-    }
-    Ui::installNavigation(navigation, navigationMenu);
-    inputRow->addWidget(navigation);
     inputRow->addWidget(clipLibraryButton_);
     layout->addLayout(inputRow);
     layout->addWidget(resultList_, 1);
@@ -1220,7 +1197,7 @@ void PinloomCommandPanel::setCommandText(const QString &text)
     const bool refreshRequired = commandEdit_->text() == text;
     clipPickerMode_ = false;
     clipLibraryButton_->setVisible(false);
-    commandEdit_->setPlaceholderText(tr("Command or search"));
+    commandEdit_->setPlaceholderText({});
     window()->setWindowTitle(tr("Pinloom Command %1").arg(pinloomVersionLabel()));
     commandEdit_->setText(text);
     if (refreshRequired) {
@@ -1235,15 +1212,7 @@ QString PinloomCommandPanel::commandText() const
 
 void PinloomCommandPanel::openCommandSearch(const QString &query)
 {
-    const bool refreshRequired = commandEdit_->text() == query;
-    clipPickerMode_ = false;
-    clipLibraryButton_->setVisible(false);
-    commandEdit_->setPlaceholderText(tr("Search Anchor, Clip, Inbox, or File"));
-    window()->setWindowTitle(tr("Pinloom Command %1").arg(pinloomVersionLabel()));
-    commandEdit_->setText(query);
-    if (refreshRequired) {
-        refreshResults();
-    }
+    setCommandText(query);
     focusCommand();
 }
 

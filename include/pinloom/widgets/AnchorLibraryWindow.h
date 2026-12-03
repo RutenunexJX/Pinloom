@@ -10,10 +10,12 @@
 #include <QHash>
 #include "pinloom/widgets/PinloomUiControls.h"
 #include <QPixmap>
+#include <QSet>
 #include <functional>
 #include <optional>
 
 class QComboBox;
+class QBoxLayout;
 class QLabel;
 class QLineEdit;
 class QHideEvent;
@@ -121,6 +123,7 @@ signals:
     void anchorRestored(const QString &resourceId, const QString &anchorId);
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void showEvent(QShowEvent *event) override;
 
@@ -134,6 +137,22 @@ private:
     struct FileFilter;
     struct AnchorViewData;
     struct PdfPreviewRequest;
+
+    struct TablePosition {
+        QSet<QPair<QString, QString>> selected;
+        QPair<QString, QString> current;
+        int column = 0;
+        int verticalScroll = 0;
+        int horizontalScroll = 0;
+    };
+    struct LibraryPosition {
+        TablePosition files;
+        TablePosition anchors;
+    };
+    TablePosition tablePosition(Ui::Table *table) const;
+    void restoreTablePosition(Ui::Table *table, const TablePosition &position) const;
+    void populateFileRows(const LibraryPosition &position);
+    void populateAnchorRows(const TablePosition &position);
 
     struct SortKey {
         int column = 0;
@@ -207,9 +226,10 @@ private:
     void applyFileInlineCellState(int row, int column, const QString &key);
     void applyInlineCellState(int row, int column, const QString &key);
     void updateInlineEditStatus();
+    void updateSaveAction(bool includeActiveEditor = true);
     void applyLibraryTheme();
     void scheduleSelectedAnchorPreview();
-    bool renderSelectedAnchorPreview(bool showExpanded, bool forceRender);
+    bool renderSelectedAnchorPreview(bool showExpanded);
     bool startPdfLocatorPreview(const AnchorLibraryFile &file,
                                 const AnchorLibraryAnchor &anchor,
                                 const QString &cacheKey,
@@ -233,6 +253,7 @@ private:
     QList<AnchorLibraryFile> files_;
     QHash<QString, qsizetype> fileIndexByKey_;
     QHash<QString, QStringList> fileResourceIds_;
+    LibraryPosition otherScopePosition_;
     QLineEdit *filterEdit_ = nullptr;
     QComboBox *tagFilterCombo_ = nullptr;
     QComboBox *anchorTagFilterCombo_ = nullptr;
@@ -259,6 +280,10 @@ private:
     QLabel *anchorCountLabel_ = nullptr;
     QLabel *fileEmptyLabel_ = nullptr;
     QLabel *anchorEmptyLabel_ = nullptr;
+    QWidget *previewCard_ = nullptr;
+    QWidget *detailPane_ = nullptr;
+    QWidget *previewViewport_ = nullptr;
+    QBoxLayout *previewLayout_ = nullptr;
     QLabel *inspectorTitle_ = nullptr;
     QLabel *inspectorLocation_ = nullptr;
     Pinloom::Ui::Table *fileTable_ = nullptr;

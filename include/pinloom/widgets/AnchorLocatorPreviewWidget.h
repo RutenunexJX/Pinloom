@@ -19,7 +19,7 @@ class AnchorLocatorPreviewWidget final : public QWidget {
 public:
     explicit AnchorLocatorPreviewWidget(QWidget *parent = nullptr);
 
-    void setLocator(const Resource &resource, const Anchor &anchor);
+    void setLocator(const Resource &resource, const Anchor &anchor, const QString &previewKey = {});
     void setScreenshot(const QPixmap &screenshot);
     void setError(const QString &message);
     void clearPreview();
@@ -39,6 +39,7 @@ private:
 
     Resource resource_;
     Anchor anchor_;
+    QString previewKey_;
     QPixmap screenshot_;
     QString errorMessage_;
     QPointer<QDialog> expandedPreviewDialog_;

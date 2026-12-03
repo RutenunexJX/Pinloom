@@ -1,5 +1,7 @@
 # Pinloom
 
+Pinloom 0.4.29 updates the Anchor Library and Command window. File and anchor selections survive navigation to Trash, pending edits can be saved together, and the preview stays open when the selected anchor is refreshed or renamed. Command opens with a single full-width search field.
+
 Pinloom 0.4.28 speeds up opening and filtering large Anchor Libraries, selecting
 named anchors, and importing batches. Clipboard history records the next external
 copy after a failed insertion write. PDF anchors can be relinked to a verified
@@ -241,7 +243,7 @@ Pinloom starts as a resident app with one global shortcut: `Shift+Space` summons
 the Command Window and focuses one search/command input. PDF capture is available
 in the paired SumatraPDF reader. The command window no longer has a PDF capture
 button row or a floating PDF capture toolbar.
-The version remains in the title bar, not beside Navigate. Type an ordinary query
+The title bar shows the version. Type an ordinary query
 to search unified results across Anchors, Saved Clips, Inbox files, and regular
 file/resource results. Unified results show an icon and name, a short location
 or preview, and a separate Anchor/Clip/Inbox/File badge on the right. When aliases
@@ -328,11 +330,15 @@ type, target application, directory, time, and usage filters. File and anchor
 tables support multi-selection, usage columns, and ordered multi-column sorting.
 Hold Shift while selecting additional sort columns.
 
-The ELA build uses an Ela page with separate Files, Anchors and Preview cards,
-an Ela action bar/status bar, and a collapsible Filters drawer. The drawer shows
-the active filter count and keeps filters applied when collapsed. The compact
-tables stretch their core columns to fit; Details exposes paths, timestamps and
-usage without changing the underlying data. Ctrl+F focuses search, F5 refreshes,
+The Anchor Library lists files on the left. Choosing a file shows its anchors
+on the right, with the selected anchor's preview below. Drag either divider to
+adjust the layout. Each list has its own actions menu. The footer contains
+Inspect, Details, Undo and Save changes. The Filters button beside the search box
+shows the active filter count. File and anchor tag filters identify their scope.
+Collapsing the filters keeps them applied. The library and Trash each remember
+their selection and scroll position when switching between them. Each
+table shows names, aliases and tags by default. Details reveals paths, types,
+status, timestamps and usage. Ctrl+F focuses search, F5 refreshes,
 and Enter on an Anchor row opens it. The Classic backend remains a fallback.
 
 File aliases/tags and Anchor aliases/tags are separate fields. File rows show
@@ -340,7 +346,8 @@ only file metadata; Anchor rows show only Anchor metadata. In either table,
 double-click an Alias cell to edit it or click a Tag cell to filter, select, or
 create tags from that metadata scope. Unsaved cells are yellow; `Ctrl+S` saves
 every pending file and Anchor inline edit and turns the affected cells green
-until the Anchor Library closes. Save changes also saves those pending edits.
+until the Anchor Library closes. Save changes shows how many edited records
+are pending, including records outside the current search results.
 Tags use compact single-line chips with a remaining-count indicator and the full
 tag list in the tooltip. Alias editors are Ela inputs in the ELA build.
 
@@ -533,8 +540,7 @@ capture failures retain an actionable explanation near the relevant operation.
 Release 0.4.3 defaults to `-DPINLOOM_UI_BACKEND=ELA`.
 Ela provides actual buttons, tool buttons,
 line edits, choices, checkboxes, numeric inputs, menus, text previews, scroll
-areas, resident bars, tree/list/table views, labels, notifications, window chrome
-and compact navigation. Tables and lists use independent QStandardItemModels;
+areas, resident bars, tree/list/table views, labels, notifications, and window chrome. Tables and lists use independent QStandardItemModels;
 tag pickers retain filtering, creation and deferred edits. ElaAppBar is composed
 with Qt windows/dialogs to preserve their lifecycle, including hide-to-tray.
 Settings use Ela cards and immediate advanced drawers; tag popups share themed

@@ -9,6 +9,11 @@
 #include "pinloom/widgets/AnchorLocatorPreviewWidget.h"
 #include "pinloom/widgets/PinloomVisualTheme.h"
 
+#ifdef PINLOOM_ENABLE_ELA
+#include "ElaIcon.h"
+#include "ElaTheme.h"
+#endif
+
 #include <QAbstractItemView>
 #include <QAction>
 #include <QApplication>
@@ -37,6 +42,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QRandomGenerator>
+#include <QResizeEvent>
 #include <QScrollArea>
 #include <QScreen>
 #include <QShortcut>
@@ -108,9 +114,10 @@ enum class UsageFilter {
     NeverOpened = 3
 };
 
-QString locatorPreviewCacheKey(const AnchorLibraryFile &file, const Anchor &anchor,
+QString locatorPreviewCacheKey(const AnchorLibraryFile &file, const AnchorLibraryAnchor &entry,
                                const PdfLocatorPreviewRenderOptions *pdfOptions = nullptr)
 {
+    const Anchor &anchor = entry.anchor;
     QString targetPath = anchor.targetFile.trimmed();
     if (targetPath.isEmpty()) targetPath = anchor.targetUri.trimmed();
     if (targetPath.isEmpty()) targetPath = file.resource.location.trimmed();
@@ -121,7 +128,7 @@ QString locatorPreviewCacheKey(const AnchorLibraryFile &file, const Anchor &anch
                        QDir::fromNativeSeparators(target.absoluteFilePath()),
                        QString::number(target.size()),
                        QString::number(target.lastModified().toMSecsSinceEpoch()),
-                       anchor.id,
+                       entry.resourceId, anchor.id, anchor.targetApp,
                        anchor.targetFile,
                        anchor.targetUri,
                        anchor.locatorType,
@@ -276,6 +283,13 @@ QString anchorLocatorSummary(const Anchor &anchor)
         .arg(anchor.locatorType.trimmed(), anchor.locatorJson.simplified());
 }
 
+QPair<QString, QString> tableRowKey(const Ui::TableItem *name, int role)
+{
+    if (!name) return {};
+    return {role == AnchorIdentityRole ? name->data(ResourceIdRole).toString() : QString(),
+            name->data(role).toString()};
+}
+
 QString inlineAnchorKey(const QString &resourceId, const QString &anchorIdentity)
 {
     return resourceId + QLatin1Char('|') + anchorIdentity;
@@ -308,13 +322,19 @@ bool isHiddenApplicationFilterValue(const QString &value)
 
 class AliasDelegate final : public QStyledItemDelegate {
 public:
-    using QStyledItemDelegate::QStyledItemDelegate;
+    AliasDelegate(QObject *parent, std::function<void()> textEdited)
+        : QStyledItemDelegate(parent), textEdited_(std::move(textEdited)) {}
+
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &, const QModelIndex &) const override {
         auto *editor = Ui::lineEdit(parent);
         editor->setAccessibleName(QObject::tr("Aliases (comma-separated)"));
         editor->setObjectName(QStringLiteral("anchorLibraryAliasEditor"));
+        connect(editor, &QLineEdit::textEdited, this, textEdited_);
         return editor;
     }
+
+private:
+    std::function<void()> textEdited_;
 };
 
 class TagChipDelegate final : public QStyledItemDelegate {
@@ -621,7 +641,7 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     setObjectName(QStringLiteral("anchorLibraryWindow"));
     setProperty("pinloomRole", QStringLiteral("canvas"));
     setWindowTitle(tr("Pinloom Anchor Library"));
-    setMinimumSize(920, 600);
+    setMinimumSize(700, 460);
     resize(1380, 820);
 
     auto *central = new QWidget(this);
@@ -635,9 +655,40 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     queryRow->setSpacing(8);
     filterEdit_ = Pinloom::Ui::lineEdit(central);
     filterEdit_->setObjectName(QStringLiteral("anchorLibraryFilterEdit"));
-    filterEdit_->setPlaceholderText(tr("Search marked files, anchors, tags, paths, and locators"));
     filterEdit_->setClearButtonEnabled(true);
     filterEdit_->setAccessibleName(tr("Search Anchor Library"));
+    filterEdit_->setAccessibleDescription(tr("Search files, anchors, tags, paths and locators."));
+    auto *searchAction = filterEdit_->addAction(QIcon::fromTheme(QIcon::ThemeIcon::EditFind),
+                                                 QLineEdit::LeadingPosition);
+    searchAction->setText(filterEdit_->accessibleName());
+    searchAction->setToolTip(tr("Search the library (Ctrl+F)"));
+    connect(searchAction, &QAction::triggered, filterEdit_, qOverload<>(&QWidget::setFocus));
+    filterToggle_ = Ui::pushButton(tr("Filters"), central);
+    filterToggle_->setObjectName(QStringLiteral("anchorLibraryFilterToggle"));
+    filterToggle_->setCheckable(true);
+    filterToggle_->setAutoDefault(false);
+    const auto refreshFilterIcon = [this] {
+        const bool expanded = filterToggle_->isChecked();
+#ifdef PINLOOM_ENABLE_ELA
+        filterToggle_->setIcon(ElaIcon::getInstance()->getElaIcon(
+            expanded ? ElaIconType::AngleUp : ElaIconType::AngleDown,
+            pinloomVisualTokens(activePinloomVisualScheme()).mutedText));
+#else
+        filterToggle_->setIcon(style()->standardIcon(expanded ? QStyle::SP_ArrowUp : QStyle::SP_ArrowDown));
+#endif
+    };
+    refreshFilterIcon();
+    connect(filterToggle_, &QPushButton::toggled, filterToggle_, refreshFilterIcon);
+#ifdef PINLOOM_ENABLE_ELA
+    const auto refreshSearchIcon = [searchAction] {
+        searchAction->setIcon(ElaIcon::getInstance()->getElaIcon(
+            ElaIconType::MagnifyingGlass, pinloomVisualTokens(activePinloomVisualScheme()).mutedText));
+    };
+    refreshSearchIcon();
+    connect(eTheme, &ElaTheme::themeModeChanged, searchAction, refreshSearchIcon);
+    connect(eTheme, &ElaTheme::themeModeChanged, filterToggle_, refreshFilterIcon);
+#endif
+    filterToggle_->setAccessibleDescription(tr("Show or hide library filters."));
     refreshButton_ = Pinloom::Ui::toolButton(central);
     refreshButton_->setObjectName(QStringLiteral("anchorLibraryRefreshButton"));
     refreshButton_->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
@@ -647,16 +698,18 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     trashButton_ = Pinloom::Ui::toolButton(central);
     trashButton_->setObjectName(QStringLiteral("anchorLibraryTrashButton"));
     trashButton_->setIcon(style()->standardIcon(QStyle::SP_TrashIcon));
-    trashButton_->setText(QStringLiteral("回收站"));
+    trashButton_->setText(tr("Trash"));
     trashButton_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     trashButton_->setCheckable(true);
     trashButton_->setToolTip(tr("Open Trash"));
     trashButton_->setAccessibleName(trashButton_->toolTip());
     queryRow->addWidget(filterEdit_, 1);
+    queryRow->addWidget(filterToggle_);
     queryRow->addWidget(trashButton_);
     queryRow->addWidget(refreshButton_);
 
     auto *filterRow = new QGridLayout;
+    filterRow->setContentsMargins(0, 0, 0, 0);
     filterRow->setHorizontalSpacing(6);
     filterRow->setVerticalSpacing(6);
     tagFilterCombo_ = Pinloom::Ui::comboBox(central);
@@ -700,8 +753,7 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     filterRow->addWidget(directoryFilterEdit_, 1, 2, 1, 2);
     filterRow->addWidget(timeFilterCombo_, 1, 0);
     filterRow->addWidget(usageFilterCombo_, 1, 1);
-    filterRow->setColumnStretch(2, 1);
-    filterRow->setColumnStretch(3, 1);
+    for (int column = 0; column < 4; ++column) filterRow->setColumnStretch(column, 1);
     for (auto *combo : {tagFilterCombo_, anchorTagFilterCombo_,
                         kindFilterCombo_, appFilterCombo_, timeFilterCombo_, usageFilterCombo_}) {
         combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -712,20 +764,23 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     auto *filterContent = new QWidget(central);
     filterContent->setObjectName(QStringLiteral("anchorLibraryFilterContent"));
     filterContent->setLayout(filterRow);
-    filterToggle_ = Ui::pushButton(tr("Filters"), central);
-    filterToggle_->setObjectName(QStringLiteral("anchorLibraryFilterToggle"));
-    auto *filterDrawer = Ui::collapsibleSection(filterToggle_, filterContent, central);
-    filterDrawer->setObjectName(QStringLiteral("anchorLibraryFilterDrawer"));
+    filterContent->hide();
+    connect(filterToggle_, &QPushButton::toggled, filterContent, [this, filterContent](bool expanded) {
+        if (!expanded && filterContent->isAncestorOf(QApplication::focusWidget())) filterToggle_->setFocus();
+        filterContent->setVisible(expanded);
+    });
 
     auto *actionRow = AnchorLibraryUi::toolBar(central);
     actionRow->setObjectName(QStringLiteral("anchorLibraryActionBar"));
     restoreButton_ = Pinloom::Ui::toolButton(central);
     restoreButton_->setObjectName(QStringLiteral("anchorLibraryRestoreButton"));
     restoreButton_->setIcon(style()->standardIcon(QStyle::SP_ArrowBack));
+    restoreButton_->setText(tr("Restore"));
     restoreButton_->setToolTip(tr("Restore selection"));
     tagsButton_ = Pinloom::Ui::toolButton(central);
     tagsButton_->setObjectName(QStringLiteral("anchorLibraryTagsButton"));
-    tagsButton_->setText(tr("Anchors"));
+    tagsButton_->setText(tr("Actions"));
+    tagsButton_->setToolTip(tr("Anchor actions"));
     tagsButton_->setPopupMode(QToolButton::InstantPopup);
     auto *anchorMenu = Pinloom::Ui::menu(tagsButton_);
     QAction *addAnchorTags = anchorMenu->addAction(tr("Add tags"));
@@ -735,10 +790,15 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     QAction *unpinAnchors = anchorMenu->addAction(tr("Unpin"));
     anchorMenu->addSeparator();
     QAction *tagManager = anchorMenu->addAction(tr("Tag manager"));
+    connect(anchorMenu, &QMenu::aboutToShow, this, [this, addAnchorTags, removeAnchorTags, pinAnchors, unpinAnchors] {
+        const bool editable = !isTrashVisible() && !selectedAnchors().isEmpty();
+        for (auto *action : {addAnchorTags, removeAnchorTags, pinAnchors, unpinAnchors}) action->setEnabled(editable);
+    });
     tagsButton_->setMenu(anchorMenu);
     fileActionsButton_ = Pinloom::Ui::toolButton(central);
     fileActionsButton_->setObjectName(QStringLiteral("anchorLibraryFileActionsButton"));
-    fileActionsButton_->setText(tr("Files"));
+    fileActionsButton_->setText(tr("Actions"));
+    fileActionsButton_->setToolTip(tr("File actions"));
     fileActionsButton_->setPopupMode(QToolButton::InstantPopup);
     auto *fileMenu = Pinloom::Ui::menu(fileActionsButton_);
     QAction *archiveFiles = fileMenu->addAction(tr("Move records to Trash"));
@@ -751,6 +811,23 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     fileMenu->addSeparator();
     QAction *autoRelink = fileMenu->addAction(tr("Auto-find missing files"));
     QAction *deduplicateAnchors = fileMenu->addAction(tr("Merge duplicate anchors"));
+    fileMenu->addSeparator();
+    fileMenu->addAction(tagManager);
+    connect(fileMenu, &QMenu::aboutToShow, this, [this, archiveFiles, restoreFiles, addFileTags, removeFileTags,
+                                                  pinFiles, unpinFiles, deduplicateAnchors, autoRelink] {
+        const bool trash = isTrashVisible();
+        const auto files = selectedFiles();
+        const bool selected = !files.isEmpty();
+        archiveFiles->setVisible(selected && !trash);
+        restoreFiles->setVisible(selected && trash);
+        autoRelink->setVisible(selected);
+        restoreFiles->setEnabled(std::any_of(files.cbegin(), files.cend(),
+            [](const AnchorLibraryFile *file) { return file->resource.deleted; }));
+        for (auto *action : {addFileTags, removeFileTags, pinFiles, unpinFiles, deduplicateAnchors}) {
+            action->setVisible(selected);
+            action->setEnabled(!trash);
+        }
+    });
     fileActionsButton_->setMenu(fileMenu);
     relinkButton_ = Pinloom::Ui::toolButton(central);
     relinkButton_->setObjectName(QStringLiteral("anchorLibraryRelinkButton"));
@@ -771,41 +848,43 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     for (QToolButton *button : {restoreButton_, tagsButton_, fileActionsButton_, relinkButton_,
                                 mergeButton_, integrityButton_, undoButton_}) {
         button->setAccessibleName(button->toolTip().isEmpty() ? button->text() : button->toolTip());
-        auto *action = actionRow->addWidget(button);
-        if (button == restoreButton_) restoreAction_ = action;
     }
+    restoreAction_ = actionRow->addWidget(restoreButton_);
+    actionRow->addWidget(integrityButton_);
     saveButton_ = Ui::toolButton(central);
     saveButton_->setObjectName(QStringLiteral("anchorLibrarySaveButton"));
     saveButton_->setText(tr("Save changes"));
     saveButton_->setAccessibleName(tr("Save pending alias and tag edits"));
     saveButton_->setToolTip(tr("Save pending alias and tag edits (Ctrl+S)"));
-    actionRow->addWidget(saveButton_);
     auto *detailsButton = Ui::toolButton(central);
     detailsButton->setObjectName(QStringLiteral("anchorLibraryColumnsButton"));
     detailsButton->setText(tr("Details"));
     detailsButton->setCheckable(true);
     detailsButton->setAccessibleName(tr("Show detailed table columns"));
-    detailsButton->setToolTip(tr("Show paths, timestamps and usage columns"));
+    detailsButton->setToolTip(tr("Show paths, types, status, timestamps and usage"));
     actionRow->addWidget(detailsButton);
+    actionRow->addSeparator();
+    actionRow->addWidget(undoButton_);
+    actionRow->addWidget(saveButton_);
 
     auto *mainSplitter = new QSplitter(Qt::Horizontal, this);
     mainSplitter->setObjectName(QStringLiteral("anchorLibraryMainSplitter"));
     mainSplitter->setChildrenCollapsible(false);
-    auto *tablesSplitter = new QSplitter(Qt::Vertical, mainSplitter);
-    tablesSplitter->setObjectName(QStringLiteral("anchorLibraryTablesSplitter"));
-    tablesSplitter->setChildrenCollapsible(false);
-
-    auto *fileCard = Ui::section(tr("Files"), tablesSplitter);
+    auto *fileCard = Ui::section(tr("Files"), mainSplitter);
     fileCard->setObjectName(QStringLiteral("anchorLibraryFilesCard"));
     fileCountLabel_ = fileCard->findChild<QLabel *>();
     fileCountLabel_->setObjectName(QStringLiteral("anchorLibraryFileCount"));
+    auto *fileTools = AnchorLibraryUi::sectionHeader(fileCard, fileCountLabel_);
+    fileTools->addWidget(relinkButton_);
+    fileTools->addWidget(mergeButton_);
+    fileTools->addWidget(fileActionsButton_);
     fileTable_ = new Pinloom::Ui::Table(fileCard);
     fileTable_->setObjectName(QStringLiteral("anchorLibraryFileTable"));
     fileTable_->setAccessibleName(tr("Marked files"));
     fileTable_->setAccessibleDescription(tr("Files matching the current filters"));
     fileTable_->setColumnCount(FileColumnCount);
-    fileTable_->setHorizontalHeaderLabels({tr("File"), tr("File aliases"), tr("Location"),
-                                           tr("Type"), tr("Anchors"), tr("File tags"),
+    fileTable_->setHorizontalHeaderLabels({tr("File"), tr("Aliases"), tr("Location"),
+                                           tr("Type"), tr("Anchors"), tr("Tags"),
                                            tr("Last marked"), tr("Status"), tr("Opens"),
                                            tr("Last opened")});
     fileTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -835,16 +914,21 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     fileTable_->horizontalHeader()->setSortIndicatorShown(true);
     fileTable_->horizontalHeader()->setSortIndicator(FileLastMarkedColumn, Qt::DescendingOrder);
 
+    auto *tablesSplitter = new QSplitter(Qt::Vertical, mainSplitter);
+    detailPane_ = tablesSplitter;
+    tablesSplitter->setObjectName(QStringLiteral("anchorLibraryTablesSplitter"));
+    tablesSplitter->setChildrenCollapsible(false);
     auto *anchorCard = Ui::section(tr("Anchors"), tablesSplitter);
     anchorCard->setObjectName(QStringLiteral("anchorLibraryAnchorsCard"));
     anchorCountLabel_ = anchorCard->findChild<QLabel *>();
     anchorCountLabel_->setObjectName(QStringLiteral("anchorLibraryAnchorCount"));
+    AnchorLibraryUi::sectionHeader(anchorCard, anchorCountLabel_)->addWidget(tagsButton_);
     anchorTable_ = new Pinloom::Ui::Table(anchorCard);
     anchorTable_->setObjectName(QStringLiteral("anchorLibraryAnchorTable"));
     anchorTable_->setAccessibleName(tr("Anchors"));
     anchorTable_->setAccessibleDescription(tr("Anchors for the selected marked file"));
     anchorTable_->setColumnCount(AnchorColumnCount);
-    anchorTable_->setHorizontalHeaderLabels({tr("Anchor"), tr("Anchor aliases"), tr("Anchor tags"), tr("Type"),
+    anchorTable_->setHorizontalHeaderLabels({tr("Anchor"), tr("Aliases"), tr("Tags"), tr("Type"),
                                              tr("Updated"), tr("Opens"), tr("Last opened"), tr("Validity")});
     anchorTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     anchorTable_->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -854,7 +938,7 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     anchorTable_->setSortingEnabled(false);
     anchorTable_->setWordWrap(false);
     anchorTable_->setTextElideMode(Qt::ElideRight);
-    anchorTable_->setMinimumSize(240, 100);
+    anchorTable_->setMinimumSize(240, 68);
     anchorTable_->verticalHeader()->setMinimumSectionSize(34);
     anchorTable_->verticalHeader()->setVisible(false);
     anchorTable_->horizontalHeader()->setMinimumSectionSize(56);
@@ -878,9 +962,16 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     anchorTable_->setItemDelegateForColumn(
         AnchorTagsColumn,
         new TagChipDelegate([this](const QString &tag) { return colorForTag(tag); }, anchorTable_));
-    fileTable_->setItemDelegateForColumn(FileAliasesColumn, new AliasDelegate(fileTable_));
-    anchorTable_->setItemDelegateForColumn(AnchorAliasesColumn, new AliasDelegate(anchorTable_));
-    fileEmptyLabel_ = AnchorLibraryUi::text(tr("No marked files match this view.\nCapture an anchor or adjust the filters."), fileCard);
+    const auto installAliasDelegate = [this](Ui::Table *table, int column) {
+        auto *delegate = new AliasDelegate(table, [this] { updateSaveAction(); });
+        table->setItemDelegateForColumn(column, delegate);
+        connect(delegate, &QAbstractItemDelegate::closeEditor, this, [this] { updateSaveAction(false); });
+    };
+    installAliasDelegate(fileTable_, FileAliasesColumn);
+    installAliasDelegate(anchorTable_, AnchorAliasesColumn);
+    for (auto *table : {fileTable_, anchorTable_})
+        table->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    fileEmptyLabel_ = AnchorLibraryUi::text({}, fileCard);
     fileEmptyLabel_->setObjectName(QStringLiteral("anchorLibraryFileEmptyState"));
     fileEmptyLabel_->setAlignment(Qt::AlignCenter);
     anchorEmptyLabel_ = AnchorLibraryUi::text(tr("Select a file to browse its anchors."), anchorCard);
@@ -892,15 +983,22 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     auto *anchorCardLayout = qobject_cast<QVBoxLayout *>(anchorCard->layout());
     anchorCardLayout->addWidget(anchorTable_, 1);
     anchorCardLayout->addWidget(anchorEmptyLabel_, 1);
-    tablesSplitter->addWidget(fileCard);
-    tablesSplitter->addWidget(anchorCard);
-    tablesSplitter->setStretchFactor(0, 3);
-    tablesSplitter->setStretchFactor(1, 2);
 
-    auto *inspectorCard = Ui::section(tr("Preview"), mainSplitter);
+    auto *inspectorCard = Ui::section(tr("Preview"), tablesSplitter);
+    previewCard_ = inspectorCard;
     inspectorCard->setObjectName(QStringLiteral("anchorLibraryPreviewCard"));
     inspectorCard->setMinimumWidth(240);
-    inspectorCard->setMaximumWidth(400);
+    auto *previewActions = AnchorLibraryUi::sectionHeader(inspectorCard, inspectorCard->findChild<QLabel *>());
+    openButton_ = Ui::toolButton(inspectorCard);
+    openButton_->setObjectName(QStringLiteral("anchorLibraryOpenButton"));
+    openButton_->setText(tr("Open anchor"));
+    openButton_->setAccessibleName(openButton_->text());
+    previewButton_ = Ui::toolButton(inspectorCard);
+    previewButton_->setObjectName(QStringLiteral("anchorLibraryPreviewButton"));
+    previewButton_->setText(tr("Enlarge"));
+    previewButton_->setAccessibleName(tr("Enlarge anchor preview"));
+    previewActions->addWidget(openButton_);
+    previewActions->addWidget(previewButton_);
     auto *inspectorScroll = Ui::scrollArea(inspectorCard);
     inspectorScroll->setObjectName(QStringLiteral("anchorLibraryInspectorScroll"));
     inspectorScroll->setProperty("pinloomRole", QStringLiteral("panel"));
@@ -913,41 +1011,55 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     inspector->setProperty("pinloomRole", QStringLiteral("panel"));
     auto *inspectorLayout = new QVBoxLayout(inspector);
     inspectorLayout->setContentsMargins(0, 0, 0, 0);
-    inspectorLayout->setSpacing(8);
-    inspectorTitle_ = AnchorLibraryUi::text(tr("Select an anchor"), inspector);
+    inspectorLayout->setSpacing(4);
+    auto *metadata = new QWidget(inspector);
+    metadata->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto *metadataLayout = new QVBoxLayout(metadata);
+    metadataLayout->setContentsMargins(0, 0, 0, 0);
+    metadataLayout->setSpacing(2);
+    metadataLayout->setAlignment(Qt::AlignTop);
+    inspectorTitle_ = AnchorLibraryUi::text({}, metadata);
     inspectorTitle_->setObjectName(QStringLiteral("anchorLibraryInspectorTitle"));
-    inspectorLocation_ = AnchorLibraryUi::text({}, inspector);
+    inspectorTitle_->setWordWrap(false);
+    inspectorTitle_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    auto titleFont = inspectorTitle_->font();
+    titleFont.setWeight(QFont::DemiBold);
+    inspectorTitle_->setFont(titleFont);
+    inspectorLocation_ = AnchorLibraryUi::text({}, metadata);
     inspectorLocation_->setObjectName(QStringLiteral("anchorLibraryInspectorLocation"));
+    inspectorLocation_->setAccessibleName(tr("Source path"));
+    inspectorLocation_->setProperty("pinloomTextRole", QStringLiteral("metadata"));
+    inspectorLocation_->setWordWrap(false);
     inspectorLocation_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     inspectorLocation_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    inspectorLayout->addWidget(inspectorTitle_);
-    inspectorLayout->addWidget(inspectorLocation_);
+    metadataLayout->addWidget(inspectorTitle_);
+    metadataLayout->addWidget(inspectorLocation_);
+    inspectorLayout->addWidget(metadata);
 
     locatorPreview_ = new AnchorLocatorPreviewWidget(inspector);
+    locatorPreview_->setMinimumHeight(48);
+    auto previewPolicy = locatorPreview_->sizePolicy();
+    previewPolicy.setRetainSizeWhenHidden(true);
+    locatorPreview_->setSizePolicy(previewPolicy);
     inspectorLayout->addWidget(locatorPreview_, 1);
     inspectorScroll->setWidget(inspector);
+    previewViewport_ = inspectorScroll->viewport();
+    previewLayout_ = inspectorLayout;
+    previewViewport_->installEventFilter(this);
     auto *inspectorCardLayout = qobject_cast<QVBoxLayout *>(inspectorCard->layout());
     inspectorCardLayout->addWidget(inspectorScroll, 1);
-    auto *previewActions = new QHBoxLayout;
-    openButton_ = Ui::toolButton(inspectorCard);
-    openButton_->setObjectName(QStringLiteral("anchorLibraryOpenButton"));
-    openButton_->setText(tr("Open anchor"));
-    openButton_->setAccessibleName(openButton_->text());
-    previewButton_ = Ui::toolButton(inspectorCard);
-    previewButton_->setObjectName(QStringLiteral("anchorLibraryPreviewButton"));
-    previewButton_->setText(tr("Enlarge"));
-    previewButton_->setAccessibleName(tr("Enlarge anchor preview"));
-    previewActions->addWidget(openButton_);
-    previewActions->addWidget(previewButton_);
-    previewActions->addStretch();
-    inspectorCardLayout->addLayout(previewActions);
+    tablesSplitter->addWidget(anchorCard);
+    tablesSplitter->addWidget(inspectorCard);
+    tablesSplitter->setStretchFactor(0, 1);
+    tablesSplitter->setStretchFactor(1, 1);
+    tablesSplitter->setSizes({335, 400});
+    mainSplitter->addWidget(fileCard);
     mainSplitter->addWidget(tablesSplitter);
-    mainSplitter->addWidget(inspectorCard);
-    mainSplitter->setStretchFactor(0, 4);
+    mainSplitter->setStretchFactor(0, 1);
     mainSplitter->setStretchFactor(1, 1);
-    mainSplitter->setSizes({1000, 360});
-    Ui::rememberSplitter(mainSplitter, options_.settings, QStringLiteral("layout/anchorLibraryMainSplitter"));
-    Ui::rememberSplitter(tablesSplitter, options_.settings, QStringLiteral("layout/anchorLibraryTablesSplitter"));
+    mainSplitter->setSizes({590, 750});
+    Ui::rememberSplitter(mainSplitter, options_.settings, QStringLiteral("layout/anchorLibraryFileDetailSplit"));
+    Ui::rememberSplitter(tablesSplitter, options_.settings, QStringLiteral("layout/anchorLibraryAnchorPreviewSplit"));
 
     auto *footer = Ui::statusBar(this);
     footer->setObjectName(QStringLiteral("anchorLibraryStatusBar"));
@@ -958,9 +1070,9 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     statusLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
     footer->addWidget(statusLabel_, 1);
+    footer->addPermanentWidget(actionRow);
     layout->addLayout(queryRow);
-    layout->addWidget(filterDrawer);
-    layout->addWidget(actionRow);
+    layout->addWidget(filterContent);
     setCentralWidget(AnchorLibraryUi::page(central, mainSplitter, footer, this));
     AnchorLibraryUi::applyIcons(this);
     setDetailedColumns(false);
@@ -971,7 +1083,9 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
 
     connect(filterEdit_, &QLineEdit::textChanged, this, &AnchorLibraryWindow::applyFilter);
     connect(trashButton_, &QToolButton::toggled, this, [this]() {
-        applyFilter();
+        const LibraryPosition destination = std::exchange(otherScopePosition_,
+            LibraryPosition{tablePosition(fileTable_), tablePosition(anchorTable_)});
+        populateFileRows(destination);
         applyLibraryTheme();
     });
     connect(tagFilterCombo_, &QComboBox::currentIndexChanged, this, &AnchorLibraryWindow::applyFilter);
@@ -1054,10 +1168,9 @@ AnchorLibraryWindow::AnchorLibraryWindow(AnchorLibraryWindowOptions options, QWi
     auto *openShortcut = new QShortcut(QKeySequence(Qt::Key_Return), anchorTable_);
     openShortcut->setContext(Qt::WidgetShortcut);
     connect(openShortcut, &QShortcut::activated, this, &AnchorLibraryWindow::activateSelectedAnchor);
-    QWidget::setTabOrder(filterEdit_, trashButton_);
-    QWidget::setTabOrder(trashButton_, refreshButton_);
-    QWidget::setTabOrder(refreshButton_, filterToggle_);
-    QWidget::setTabOrder(filterToggle_, fileTable_);
+    QWidget::setTabOrder({filterEdit_, filterToggle_, trashButton_, refreshButton_,
+                          tagFilterCombo_, anchorTagFilterCombo_, kindFilterCombo_, appFilterCombo_,
+                          timeFilterCombo_, usageFilterCombo_, directoryFilterEdit_, fileTable_});
     QWidget::setTabOrder(fileTable_, anchorTable_);
     QWidget::setTabOrder(anchorTable_, locatorPreview_);
 
@@ -1079,6 +1192,21 @@ AnchorLibraryWindow::~AnchorLibraryWindow()
     if (options_.repository && repositoryListenerId_ >= 0) {
         options_.repository->removeChangeListener(repositoryListenerId_);
     }
+}
+
+bool AnchorLibraryWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (watched == previewViewport_ && event->type() == QEvent::Resize) {
+        const QSize space = static_cast<QResizeEvent *>(event)->size();
+        const bool compact = space.height() < 9 * fontMetrics().height() && space.width() >= 260;
+        const auto direction = compact ? QBoxLayout::LeftToRight : QBoxLayout::TopToBottom;
+        if (previewLayout_->direction() != direction) {
+            previewLayout_->setDirection(direction);
+            previewLayout_->setStretch(0, compact ? 2 : 0);
+            previewLayout_->setStretch(1, compact ? 3 : 1);
+        }
+    }
+    return Ui::MainWindow::eventFilter(watched, event);
 }
 
 void AnchorLibraryWindow::hideEvent(QHideEvent *event)
@@ -1560,10 +1688,10 @@ bool AnchorLibraryWindow::deduplicateSelectedFileAnchors()
 
 bool AnchorLibraryWindow::previewSelectedAnchor()
 {
-    return renderSelectedAnchorPreview(true, true);
+    return renderSelectedAnchorPreview(true);
 }
 
-bool AnchorLibraryWindow::renderSelectedAnchorPreview(bool showExpanded, bool forceRender)
+bool AnchorLibraryWindow::renderSelectedAnchorPreview(bool showExpanded)
 {
     ++locatorPreviewRequestGeneration_;
     const AnchorLibraryFile *file = selectedFile();
@@ -1579,17 +1707,16 @@ bool AnchorLibraryWindow::renderSelectedAnchorPreview(bool showExpanded, bool fo
         directPdfPreview && options_.pdfPreviewOptionsProvider
         ? std::optional<PdfLocatorPreviewRenderOptions>(options_.pdfPreviewOptionsProvider())
         : std::nullopt;
-    const QString cacheKey = locatorPreviewCacheKey(*file, anchor, pdfOptions ? &*pdfOptions : nullptr);
-    if (!forceRender) {
-        const LocatorPreviewCacheEntry *cached = locatorPreviewMemoryCache_.object(cacheKey);
-        if (cached) {
-            cancelPdfLocatorPreview();
-            locatorPreview_->setScreenshot(cached->image);
-            if (showExpanded) locatorPreview_->showExpandedPreview();
-            statusText_ = cached->status;
-            Pinloom::Ui::setStatusText(statusLabel_, statusText_, showExpanded);
-            return true;
-        }
+    const QString cacheKey = locatorPreviewCacheKey(*file, *entry, pdfOptions ? &*pdfOptions : nullptr);
+    locatorPreview_->setLocator(file->resource, anchor, cacheKey);
+    if (showExpanded && locatorPreview_->hasScreenshot()) return locatorPreview_->showExpandedPreview();
+    if (const auto *cached = locatorPreviewMemoryCache_.object(cacheKey)) {
+        cancelPdfLocatorPreview();
+        locatorPreview_->setScreenshot(cached->image);
+        if (showExpanded) locatorPreview_->showExpandedPreview();
+        statusText_ = cached->status;
+        Pinloom::Ui::setStatusText(statusLabel_, statusText_, showExpanded);
+        return true;
     }
 
     if (pdfOptions) {
@@ -1600,17 +1727,22 @@ bool AnchorLibraryWindow::renderSelectedAnchorPreview(bool showExpanded, bool fo
     QString status;
     QPixmap screenshot;
     if (options_.locatorPreviewHandler) {
+        const AnchorLibraryFile requestedFile = *file;
         const bool restoreWindow = isVisible() && !directPdfPreview;
         if (restoreWindow) {
             hide();
             QApplication::processEvents();
         }
-        screenshot = options_.locatorPreviewHandler(*file, entry.value(), &status);
+        screenshot = options_.locatorPreviewHandler(requestedFile, *entry, &status);
         if (restoreWindow) {
             show();
             raise();
             activateWindow();
         }
+        const auto *currentFile = selectedFile();
+        const auto currentEntry = selectedAnchor();
+        if (!currentFile || !currentEntry || locatorPreviewCacheKey(*currentFile, *currentEntry) != cacheKey)
+            return false;
     } else {
         status = tr("Preview is not configured");
     }
@@ -1736,7 +1868,9 @@ void AnchorLibraryWindow::scheduleSelectedAnchorPreview()
         isDirectPdfPreview(file->resource, entry->anchor) && options_.pdfPreviewOptionsProvider
         ? std::optional<PdfLocatorPreviewRenderOptions>(options_.pdfPreviewOptionsProvider())
         : std::nullopt;
-    const QString cacheKey = locatorPreviewCacheKey(*file, entry->anchor, pdfOptions ? &*pdfOptions : nullptr);
+    const QString cacheKey = locatorPreviewCacheKey(*file, *entry, pdfOptions ? &*pdfOptions : nullptr);
+    locatorPreview_->setLocator(file->resource, entry->anchor, cacheKey);
+    if (locatorPreview_->hasScreenshot()) return;
     for (const auto &request : {activePdfPreview_, pendingPdfPreview_}) {
         if (request && request->cacheKey == cacheKey
             && !request->cancellation->load(std::memory_order_relaxed)) {
@@ -1746,7 +1880,7 @@ void AnchorLibraryWindow::scheduleSelectedAnchorPreview()
     }
     cancelPdfLocatorPreview();
     if (locatorPreviewMemoryCache_.contains(cacheKey)) {
-        renderSelectedAnchorPreview(false, false);
+        renderSelectedAnchorPreview(false);
         return;
     }
     QTimer::singleShot(120, this, [this, requestGeneration]() {
@@ -1754,7 +1888,7 @@ void AnchorLibraryWindow::scheduleSelectedAnchorPreview()
         const AnchorLibraryFile *file = selectedFile();
         const auto entry = selectedAnchor();
         if (!file || !entry) return;
-        if (isDirectPdfPreview(file->resource, entry->anchor)) renderSelectedAnchorPreview(false, false);
+        if (isDirectPdfPreview(file->resource, entry->anchor)) renderSelectedAnchorPreview(false);
     });
 }
 
@@ -1867,19 +2001,60 @@ bool AnchorLibraryWindow::undoLastOperation()
     return result.success;
 }
 
-void AnchorLibraryWindow::applyFilter()
+AnchorLibraryWindow::TablePosition AnchorLibraryWindow::tablePosition(Ui::Table *table) const
 {
-    QStringList selectedKeys;
-    if (fileTable_->selectionModel()) {
-        for (const QModelIndex &index : fileTable_->selectionModel()->selectedRows(0)) {
-            appendUnique(selectedKeys, fileTable_->item(index.row(), FileNameColumn)->data(FileKeyRole).toString());
+    TablePosition position;
+    const int role = table == fileTable_ ? FileKeyRole : AnchorIdentityRole;
+    for (const QModelIndex &index : table->selectionModel()->selectedRows(0)) {
+        position.selected.insert(tableRowKey(table->item(index.row(), 0), role));
+    }
+    position.current = tableRowKey(table->item(table->currentRow(), 0), role);
+    position.column = qMax(0, table->currentColumn());
+    position.verticalScroll = table->verticalScrollBar()->value();
+    position.horizontalScroll = table->horizontalScrollBar()->value();
+    return position;
+}
+
+void AnchorLibraryWindow::restoreTablePosition(Ui::Table *table, const TablePosition &position) const
+{
+    const int role = table == fileTable_ ? FileKeyRole : AnchorIdentityRole;
+    QItemSelection retainedSelection;
+    int current = -1;
+    int firstSelected = -1;
+    for (int row = 0; row < table->rowCount(); ++row) {
+        const auto key = tableRowKey(table->item(row, 0), role);
+        if (key == position.current) current = row;
+        if (position.selected.contains(key)) {
+            retainedSelection.select(table->model()->index(row, 0),
+                                     table->model()->index(row, table->columnCount() - 1));
+            if (firstSelected < 0) firstSelected = row;
         }
     }
-    const auto *current = fileTable_->item(fileTable_->currentRow(), FileNameColumn);
-    const QString currentKey = current ? current->data(FileKeyRole).toString() : QString();
-    const int currentColumn = qMax(0, fileTable_->currentColumn());
-    const int verticalScroll = fileTable_->verticalScrollBar()->value();
-    const int horizontalScroll = fileTable_->horizontalScrollBar()->value();
+    table->selectionModel()->select(retainedSelection, QItemSelectionModel::ClearAndSelect);
+    if (current < 0) current = firstSelected;
+    if (current >= 0) {
+        table->setCurrentCell(current, position.column, QItemSelectionModel::NoUpdate);
+    } else if (table->rowCount() > 0) {
+        table->selectRow(0);
+    } else {
+        table->selectionModel()->clearCurrentIndex();
+    }
+    table->verticalHeader()->setDefaultSectionSize(qMax(34, table->fontMetrics().height() + 16));
+    if (table->rowCount() > 0 && table->isHidden()) {
+        table->show();
+        table->doItemsLayout();
+    }
+    table->verticalScrollBar()->setValue(current >= 0 ? position.verticalScroll : 0);
+    table->horizontalScrollBar()->setValue(current >= 0 ? position.horizontalScroll : 0);
+}
+
+void AnchorLibraryWindow::applyFilter()
+{
+    populateFileRows({tablePosition(fileTable_), tablePosition(anchorTable_)});
+}
+
+void AnchorLibraryWindow::populateFileRows(const LibraryPosition &position)
+{
     populatingFileTable_ = true;
     const QSignalBlocker tableSignals(fileTable_);
     const QSignalBlocker selectionSignals(fileTable_->selectionModel());
@@ -1943,60 +2118,28 @@ void AnchorLibraryWindow::applyFilter()
         applyFileInlineCellState(row, FileTagsColumn, key);
     });
     populatingFileTable_ = false;
-    QItemSelection retainedSelection;
-    int retainedCurrentRow = -1;
-    int firstSelectedRow = -1;
-    for (int row = 0; row < fileTable_->rowCount(); ++row) {
-        const QString key = fileTable_->item(row, FileNameColumn)->data(FileKeyRole).toString();
-        if (key == currentKey && retainedCurrentRow < 0) retainedCurrentRow = row;
-        if (selectedKeys.contains(key)) {
-            retainedSelection.select(fileTable_->model()->index(row, 0),
-                                     fileTable_->model()->index(row, fileTable_->columnCount() - 1));
-            if (firstSelectedRow < 0) firstSelectedRow = row;
-        }
-    }
-    fileTable_->selectionModel()->select(retainedSelection, QItemSelectionModel::ClearAndSelect);
-    if (retainedCurrentRow >= 0 || firstSelectedRow >= 0) {
-        fileTable_->setCurrentCell(retainedCurrentRow >= 0 ? retainedCurrentRow : firstSelectedRow,
-                                  currentColumn, QItemSelectionModel::NoUpdate);
-    } else if (fileTable_->rowCount() > 0) {
-        fileTable_->selectRow(0);
-    } else {
-        fileTable_->selectionModel()->clearCurrentIndex();
-    }
+    restoreTablePosition(fileTable_, position.files);
     if (fileTable_->rowCount() == 0) {
         anchorTable_->setRowCount(0);
         populateInspector();
     } else {
-        populateSelectedFileAnchors();
+        populateAnchorRows(position.anchors);
     }
-    fileTable_->verticalHeader()->setDefaultSectionSize(qMax(34, fileTable_->fontMetrics().height() + 16));
-    fileTable_->verticalScrollBar()->setValue(verticalScroll);
-    fileTable_->horizontalScrollBar()->setValue(horizontalScroll);
     fileTable_->setUpdatesEnabled(true);
     updateStatus();
 }
 
 void AnchorLibraryWindow::populateSelectedFileAnchors()
 {
+    populateAnchorRows(tablePosition(anchorTable_));
+}
+
+void AnchorLibraryWindow::populateAnchorRows(const TablePosition &position)
+{
     populatingAnchorTable_ = true;
     const QSignalBlocker tableSignals(anchorTable_);
     const QSignalBlocker selectionSignals(anchorTable_->selectionModel());
     anchorTable_->setUpdatesEnabled(false);
-    QStringList selectedIds;
-    if (anchorTable_->selectionModel()) {
-        for (const QModelIndex &index : anchorTable_->selectionModel()->selectedRows(0)) {
-            const auto *item = anchorTable_->item(index.row(), AnchorNameColumn);
-            selectedIds.append(item->data(ResourceIdRole).toString() + QLatin1Char('|') + item->data(AnchorIdentityRole).toString());
-        }
-    }
-    const auto *current = anchorTable_->item(anchorTable_->currentRow(), AnchorNameColumn);
-    const QString currentKey = current
-        ? current->data(ResourceIdRole).toString() + QLatin1Char('|') + current->data(AnchorIdentityRole).toString()
-        : QString();
-    const int currentColumn = qMax(0, anchorTable_->currentColumn());
-    const int verticalScroll = anchorTable_->verticalScrollBar()->value();
-    const int horizontalScroll = anchorTable_->horizontalScrollBar()->value();
     const AnchorLibraryFile *file = selectedFile();
     const QList<AnchorViewData> anchors = file ? sortedAnchors(scopedAnchors(*file, isTrashVisible())) : QList<AnchorViewData>{};
     anchorTable_->populateRows(anchors.size(), [&](int row) {
@@ -2045,32 +2188,8 @@ void AnchorLibraryWindow::populateSelectedFileAnchors()
         applyInlineCellState(row, AnchorAliasesColumn, key);
         applyInlineCellState(row, AnchorTagsColumn, key);
     });
-    QItemSelection retainedSelection;
-    int retainedCurrentRow = -1;
-    int firstSelectedRow = -1;
-    for (int row = 0; row < anchorTable_->rowCount(); ++row) {
-        const auto *item = anchorTable_->item(row, AnchorNameColumn);
-        const QString key = item->data(ResourceIdRole).toString() + QLatin1Char('|') + item->data(AnchorIdentityRole).toString();
-        if (key == currentKey && retainedCurrentRow < 0) retainedCurrentRow = row;
-        if (selectedIds.contains(key)) {
-            retainedSelection.select(anchorTable_->model()->index(row, 0),
-                                     anchorTable_->model()->index(row, anchorTable_->columnCount() - 1));
-            if (firstSelectedRow < 0) firstSelectedRow = row;
-        }
-    }
-    anchorTable_->selectionModel()->select(retainedSelection, QItemSelectionModel::ClearAndSelect);
-    if (retainedCurrentRow >= 0 || firstSelectedRow >= 0) {
-        anchorTable_->setCurrentCell(retainedCurrentRow >= 0 ? retainedCurrentRow : firstSelectedRow,
-                                    currentColumn, QItemSelectionModel::NoUpdate);
-    } else if (anchorTable_->rowCount() > 0) {
-        anchorTable_->selectRow(0);
-    } else {
-        anchorTable_->selectionModel()->clearCurrentIndex();
-    }
+    restoreTablePosition(anchorTable_, position);
     populatingAnchorTable_ = false;
-    anchorTable_->verticalHeader()->setDefaultSectionSize(qMax(34, anchorTable_->fontMetrics().height() + 16));
-    anchorTable_->verticalScrollBar()->setValue(verticalScroll);
-    anchorTable_->horizontalScrollBar()->setValue(horizontalScroll);
     anchorTable_->setUpdatesEnabled(true);
     populateInspector();
     updateActionButtons();
@@ -2081,17 +2200,18 @@ void AnchorLibraryWindow::populateInspector()
 {
     const AnchorLibraryFile *file = selectedFile();
     const QList<AnchorLibraryAnchor> entries = selectedAnchors();
-    const bool oneAnchor = entries.size() == 1;
+    const bool oneAnchor = file && entries.size() == 1;
     inspectorTitle_->setText(oneAnchor ? anchorDisplayName(entries.first().anchor)
-                                     : file ? fileDisplayName(*file) : tr("Select an anchor"));
+                                     : entries.size() > 1 ? tr("%1 anchors selected").arg(entries.size())
+                                     : file ? fileDisplayName(*file) : QString());
+    inspectorTitle_->setToolTip(inspectorTitle_->text());
+    inspectorTitle_->setVisible(!inspectorTitle_->text().isEmpty());
     inspectorLocation_->setText(file ? fileLocationLabel(*file) : QString());
     inspectorLocation_->setToolTip(inspectorLocation_->text());
+    inspectorLocation_->setVisible(!inspectorLocation_->text().isEmpty());
+    locatorPreview_->setVisible(oneAnchor);
     if (oneAnchor) {
-        const Anchor &anchor = entries.first().anchor;
-        if (file) {
-            locatorPreview_->setLocator(file->resource, anchor);
-            scheduleSelectedAnchorPreview();
-        }
+        scheduleSelectedAnchorPreview();
     } else {
         ++locatorPreviewRequestGeneration_;
         cancelPdfLocatorPreview();
@@ -2381,14 +2501,28 @@ void AnchorLibraryWindow::applyInlineCellState(int row, int column, const QStrin
 
 void AnchorLibraryWindow::updateInlineEditStatus()
 {
-    const int fileCount = pendingFileInlineEdits_.size();
-    const int anchorCount = pendingInlineEdits_.size();
-    statusText_ = fileCount == 0 && anchorCount == 0
-        ? tr("No unsaved inline edits")
-        : tr("%1 file(s) and %2 anchor(s) have unsaved Alias or Tag changes; press Ctrl+S to save")
-              .arg(fileCount)
-              .arg(anchorCount);
-    Pinloom::Ui::setStatusText(statusLabel_, statusText_);
+    updateSaveAction();
+    const auto count = pendingFileInlineEdits_.size() + pendingInlineEdits_.size();
+    statusText_ = count == 0 ? tr("No unsaved changes") : tr("Unsaved changes");
+    Pinloom::Ui::setStatusText(statusLabel_, statusText_, false);
+}
+
+void AnchorLibraryWindow::updateSaveAction(bool includeActiveEditor)
+{
+    const auto count = pendingFileInlineEdits_.size() + pendingInlineEdits_.size();
+    bool editorChanged = false;
+    if (includeActiveEditor) {
+        auto *editor = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+        if (editor && editor->isModified() && editor->objectName() == QStringLiteral("anchorLibraryAliasEditor")) {
+            const auto *table = fileTable_->isAncestorOf(editor) ? fileTable_
+                : anchorTable_->isAncestorOf(editor) ? anchorTable_ : nullptr;
+            editorChanged = table && editorValues(editor->text(), true)
+                != editorValues(table->currentIndex().data(Qt::EditRole).toString(), true);
+        }
+    }
+    saveButton_->setText(count ? tr("Save changes (%1)").arg(count) : tr("Save changes"));
+    saveButton_->setAccessibleName(saveButton_->text());
+    saveButton_->setEnabled(options_.managementService && !isTrashVisible() && (editorChanged || count));
 }
 
 void AnchorLibraryWindow::handleFileItemChanged(Pinloom::Ui::TableItem *item)
@@ -3009,10 +3143,10 @@ void AnchorLibraryWindow::refreshFilterChoices()
     const QSignalBlocker appBlocker(appFilterCombo_);
     tagFilterCombo_->clear();
     tagFilterCombo_->addItem(tr("All file tags"), QString());
-    for (const QString &value : fileTags) tagFilterCombo_->addItem(value, value);
+    for (const QString &value : fileTags) tagFilterCombo_->addItem(tr("File tag · %1").arg(value), value);
     anchorTagFilterCombo_->clear();
     anchorTagFilterCombo_->addItem(tr("All anchor tags"), QString());
-    for (const QString &value : anchorTags) anchorTagFilterCombo_->addItem(value, value);
+    for (const QString &value : anchorTags) anchorTagFilterCombo_->addItem(tr("Anchor tag · %1").arg(value), value);
     kindFilterCombo_->clear();
     kindFilterCombo_->addItem(tr("All types"), -1);
     for (int value : kinds) kindFilterCombo_->addItem(resourceKindLabel(static_cast<ResourceKind>(value)), value);
@@ -3021,6 +3155,8 @@ void AnchorLibraryWindow::refreshFilterChoices()
     for (const QString &value : apps) appFilterCombo_->addItem(value, value);
     tagFilterCombo_->setCurrentIndex(std::max(0, tagFilterCombo_->findData(fileTag)));
     anchorTagFilterCombo_->setCurrentIndex(std::max(0, anchorTagFilterCombo_->findData(anchorTag)));
+    tagFilterCombo_->setToolTip(tagFilterCombo_->currentText());
+    anchorTagFilterCombo_->setToolTip(anchorTagFilterCombo_->currentText());
     kindFilterCombo_->setCurrentIndex(std::max(0, kindFilterCombo_->findData(kind)));
     appFilterCombo_->setCurrentIndex(std::max(0, appFilterCombo_->findData(app)));
 }
@@ -3035,12 +3171,14 @@ void AnchorLibraryWindow::updateActionButtons()
     restoreAction_->setVisible(trash);
     restoreButton_->setEnabled(trash && manager && (!anchors.isEmpty() || !selectedFiles().isEmpty()));
     tagsButton_->setEnabled(manager && (!anchors.isEmpty() || !files_.isEmpty()));
-    fileActionsButton_->setEnabled(manager && !selectedFiles().isEmpty());
+    fileActionsButton_->setEnabled(manager && !files_.isEmpty());
     relinkButton_->setEnabled(manager && oneFile && file && file->resource.kind != ResourceKind::Url);
-    mergeButton_->setEnabled(manager && oneFile && file && !trash && resourceIdsForFile(*file).size() > 1);
+    const bool canMerge = manager && oneFile && file && !trash && resourceIdsForFile(*file).size() > 1;
+    mergeButton_->setEnabled(canMerge);
+    mergeButton_->setVisible(canMerge);
     integrityButton_->setEnabled(manager);
     undoButton_->setEnabled(manager && options_.managementService->canUndo());
-    saveButton_->setEnabled(manager && !trash);
+    updateSaveAction();
     openButton_->setEnabled(anchors.size() == 1 && !trash && file && !file->resource.deleted
                             && static_cast<bool>(options_.anchorJumpHandler));
     previewButton_->setEnabled(anchors.size() == 1);
@@ -3048,10 +3186,11 @@ void AnchorLibraryWindow::updateActionButtons()
 
 void AnchorLibraryWindow::setDetailedColumns(bool detailed)
 {
-    for (int column : {FileLocationColumn, FileTypeColumn, FileLastMarkedColumn,
-                       FileOpenCountColumn, FileLastOpenedColumn})
+    for (int column : {FileLocationColumn, FileTypeColumn, FileAnchorCountColumn, FileLastMarkedColumn,
+                       FileStatusColumn, FileOpenCountColumn, FileLastOpenedColumn})
         fileTable_->setColumnHidden(column, !detailed);
-    for (int column : {AnchorUpdatedColumn, AnchorOpenCountColumn, AnchorLastOpenedColumn})
+    for (int column : {AnchorTypeColumn, AnchorUpdatedColumn, AnchorOpenCountColumn,
+                       AnchorLastOpenedColumn, AnchorValidityColumn})
         anchorTable_->setColumnHidden(column, !detailed);
     for (int column : {FileNameColumn, FileAliasesColumn, FileTagsColumn})
         fileTable_->horizontalHeader()->setSectionResizeMode(column, detailed ? QHeaderView::Interactive : QHeaderView::Stretch);
@@ -3067,22 +3206,26 @@ void AnchorLibraryWindow::setDetailedColumns(bool detailed)
 
 void AnchorLibraryWindow::updateViewSummary()
 {
-    fileCountLabel_->setText(tr("Files · %1").arg(fileTable_->rowCount()));
+    fileCountLabel_->setText((isTrashVisible() ? tr("Trash · %1") : tr("Files · %1")).arg(fileTable_->rowCount()));
     anchorCountLabel_->setText(tr("Anchors · %1").arg(anchorTable_->rowCount()));
     const bool noFiles = fileTable_->rowCount() == 0;
     const bool noAnchors = anchorTable_->rowCount() == 0;
-    fileEmptyLabel_->setText(isTrashVisible() ? tr("No deleted records match this view.")
-        : tr("No marked files match this view.\nCapture an anchor or adjust the filters."));
-    anchorEmptyLabel_->setText(noFiles ? tr("Select a file to browse its anchors.")
-        : isTrashVisible() ? tr("This file has no deleted anchors.") : tr("This file has no active anchors."));
+    anchorEmptyLabel_->setText(isTrashVisible() ? tr("This file has no deleted anchors.") : tr("This file has no active anchors."));
     fileEmptyLabel_->setVisible(noFiles);
     anchorEmptyLabel_->setVisible(noAnchors);
+    previewCard_->setVisible(!noAnchors);
+    detailPane_->setVisible(!noFiles);
     fileTable_->setVisible(!noFiles);
     anchorTable_->setVisible(!noAnchors);
     int filters = directoryFilterEdit_->text().trimmed().isEmpty() ? 0 : 1;
     for (auto *combo : {tagFilterCombo_, anchorTagFilterCombo_, kindFilterCombo_, appFilterCombo_,
                         timeFilterCombo_, usageFilterCombo_}) {
         if (combo->currentIndex() > 0) ++filters;
+    }
+    if (noFiles) {
+        const bool filtering = filters > 0 || !filterText().trimmed().isEmpty();
+        fileEmptyLabel_->setText(filtering ? tr("No files match your search or filters.")
+            : isTrashVisible() ? tr("Trash is empty.") : tr("No marked files yet."));
     }
     filterToggle_->setText(filters == 0 ? tr("Filters") : tr("Filters (%1 active)").arg(filters));
     filterToggle_->setAccessibleName(filterToggle_->text());

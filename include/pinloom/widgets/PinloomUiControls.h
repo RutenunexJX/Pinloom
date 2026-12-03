@@ -85,7 +85,6 @@ void initializeItemView(QAbstractItemView *view);
 QTreeView *treeView(QWidget *parent = nullptr);
 QLabel *label(QWidget *parent = nullptr);
 QLabel *label(const QString &text, QWidget *parent = nullptr);
-void installNavigation(QToolButton *button, QMenu *routes);
 QWidget *showNotice(QWidget *host, const QString &text);
 void setStatusText(QLabel *label, const QString &text, bool notify = true);
 void installToolTips(QApplication &application);

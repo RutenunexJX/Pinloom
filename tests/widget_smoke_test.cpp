@@ -1414,7 +1414,7 @@ void WidgetSmokeTest::pdfLocatorPreviewRendersConfiguredRealPdf()
             QStringLiteral("anchorLibraryInspectorScroll"));
         QVERIFY(previewWidget);
         QVERIFY(inspectorScroll);
-        QVERIFY(previewWidget->minimumHeight() >= 220);
+        QVERIFY(previewWidget->isVisible());
         QTRY_VERIFY_WITH_TIMEOUT(previewWidget->hasScreenshot(), 2000);
         QVERIFY(!previewWindow.findChild<QDialog *>(QStringLiteral("anchorLocatorExpandedPreview")));
         QVERIFY(previewWindow.previewSelectedAnchor());
@@ -2075,7 +2075,7 @@ void WidgetSmokeTest::anchorLibraryWindowManagesLifecycleFiltersLocatorsAndManag
     QTRY_VERIFY_WITH_TIMEOUT(previewCount >= 1, 1000);
     const int previewsBeforeExplicitRequest = previewCount;
     QVERIFY(window.previewSelectedAnchor());
-    QCOMPARE(previewCount, previewsBeforeExplicitRequest + 1);
+    QCOMPARE(previewCount, previewsBeforeExplicitRequest);
     window.hide(); // Keep the remaining management checks free of modal UI.
     QVERIFY(window.recaptureSelectedAnchor());
     QCOMPARE(recaptureCount, 1);
@@ -2255,7 +2255,7 @@ void WidgetSmokeTest::anchorLibraryWindowSupportsInlineEditingAndContextLifecycl
     QVERIFY(!window.findChild<QToolButton *>(QStringLiteral("anchorLibraryJumpButton")));
     QVERIFY(!window.findChild<QToolButton *>(QStringLiteral("anchorLibraryDeleteButton")));
     QCOMPARE(fileTable->columnCount(), 10);
-    QCOMPARE(fileTable->horizontalHeaderItem(1)->text(), QStringLiteral("File aliases"));
+    QCOMPARE(fileTable->horizontalHeaderItem(1)->text(), QStringLiteral("Aliases"));
     QCOMPARE(anchorTable->horizontalHeaderItem(3)->text(), QStringLiteral("Type"));
     QCOMPARE(fileTable->item(0, 1)->text(), QStringLiteral("file alias"));
     QVERIFY(fileTable->item(0, 1)->flags().testFlag(Qt::ItemIsEditable));
@@ -2263,10 +2263,10 @@ void WidgetSmokeTest::anchorLibraryWindowSupportsInlineEditingAndContextLifecycl
     QVERIFY(!fileTable->item(0, 5)->flags().testFlag(Qt::ItemIsEditable));
     QCOMPARE(fileTable->item(0, 5)->data(Qt::UserRole + 5).toStringList(),
              QStringList{QStringLiteral("file-only")});
-    QVERIFY(fileTagFilter->findText(QStringLiteral("file-only")) >= 0);
-    QCOMPARE(fileTagFilter->findText(QStringLiteral("alpha")), -1);
-    QVERIFY(anchorTagFilter->findText(QStringLiteral("alpha")) >= 0);
-    QCOMPARE(anchorTagFilter->findText(QStringLiteral("file-only")), -1);
+    QVERIFY(fileTagFilter->findData(QStringLiteral("file-only")) >= 0);
+    QCOMPARE(fileTagFilter->findData(QStringLiteral("alpha")), -1);
+    QVERIFY(anchorTagFilter->findData(QStringLiteral("alpha")) >= 0);
+    QCOMPARE(anchorTagFilter->findData(QStringLiteral("file-only")), -1);
     QCOMPARE(appFilter->findText(QStringLiteral("PDF")), -1);
     QVERIFY(appFilter->findText(QStringLiteral("SumatraPDF")) >= 0);
     const QString libraryTheme = window.styleSheet();
@@ -2357,6 +2357,19 @@ void WidgetSmokeTest::anchorLibraryWindowSupportsInlineEditingAndContextLifecycl
     QCOMPARE(fileTable->item(0, 1)->background().color(), savedInlineColor);
     QCOMPARE(fileTable->item(0, 5)->background().color(), savedInlineColor);
 
+    auto *save = window.findChild<QToolButton *>(QStringLiteral("anchorLibrarySaveButton"));
+    QVERIFY(save && !save->isEnabled());
+    const QString originalAlias = fileTable->item(0, 1)->text();
+    fileTable->setCurrentItem(fileTable->item(0, 1));
+    fileTable->editItem(fileTable->item(0, 1));
+    auto *cancelEditor = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+    QVERIFY(cancelEditor && fileTable->isAncestorOf(cancelEditor));
+    QTest::keyClicks(cancelEditor, "temporary");
+    QTRY_VERIFY(save->isEnabled());
+    QTest::keyClick(cancelEditor, Qt::Key_Escape);
+    QTRY_VERIFY(!save->isEnabled());
+    QCOMPARE(fileTable->item(0, 1)->text(), originalAlias);
+
     fileTable->setCurrentItem(fileTable->item(0, 1));
     fileTable->editItem(fileTable->item(0, 1));
     QLineEdit *activeFileAliasEditor = nullptr;
@@ -2369,11 +2382,14 @@ void WidgetSmokeTest::anchorLibraryWindowSupportsInlineEditingAndContextLifecycl
         }
         return false;
     })(), 1000);
-    activeFileAliasEditor->setText(QStringLiteral("file saved from active editor"));
+    activeFileAliasEditor->selectAll();
+    QTest::keyClicks(activeFileAliasEditor, "file saved from active editor");
     QCOMPARE(activeFileAliasEditor->inherits("ElaLineEdit"), Ui::usesEla());
-    QTest::keyClick(activeFileAliasEditor, Qt::Key_S, Qt::ControlModifier);
+    QTRY_VERIFY(save->isEnabled());
+    QTest::mouseClick(save, Qt::LeftButton);
     QTRY_COMPARE(repository.findResource(resource.id)->aliases,
                  QStringList{QStringLiteral("file saved from active editor")});
+    QVERIFY(!save->isEnabled());
     regionRow = -1;
     pageRow = -1;
     for (int row = 0; row < anchorTable->rowCount(); ++row) {
@@ -2898,11 +2914,13 @@ void WidgetSmokeTest::anchorLibraryRefreshPreservesSelectionFocusAndScroll()
     QTest::keyClick(fileTable, Qt::Key_F, Qt::ControlModifier);
     QTRY_COMPARE(window.focusWidget(), search);
     QTest::keyClick(search, Qt::Key_Tab);
+    QCOMPARE(window.focusWidget(), filters);
+    QTest::keyClick(filters, Qt::Key_Tab);
     QCOMPARE(window.focusWidget(), trash);
     QTest::keyClick(trash, Qt::Key_Tab);
     QCOMPARE(window.focusWidget(), refresh);
-    QTest::keyClick(refresh, Qt::Key_Tab);
-    QCOMPARE(window.focusWidget(), filters);
+    const QString query = QStringLiteral("Pinloom-test-fixtures");
+    window.setFilterText(query);
     QVERIFY(window.selectFileAt(11));
     fileTable->selectionModel()->select(fileTable->model()->index(12, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
     fileTable->setCurrentCell(11, 1, QItemSelectionModel::NoUpdate);
@@ -2941,6 +2959,50 @@ void WidgetSmokeTest::anchorLibraryRefreshPreservesSelectionFocusAndScroll()
     QCOMPARE(QApplication::focusWidget(), search);
     QCOMPARE(fileTable->verticalScrollBar()->value(), fileScroll);
     QCOMPARE(anchorTable->verticalScrollBar()->value(), anchorScroll);
+
+    window.showTrash();
+    QCOMPARE(window.visibleFileCount(), 0);
+    QCOMPARE(window.visibleAnchorCount(), 0);
+    QCOMPARE(window.filterText(), query);
+    QCOMPARE(window.focusWidget(), search);
+    window.showActive();
+    QApplication::processEvents();
+    QCOMPARE(selectedKeys(fileTable, Qt::UserRole + 1), expectedFiles);
+    QCOMPARE(selectedKeys(anchorTable, Qt::UserRole + 3), expectedAnchors);
+    QCOMPARE(fileTable->item(fileTable->currentRow(), 0)->data(Qt::UserRole + 1).toString(), currentFile);
+    QCOMPARE(anchorTable->item(anchorTable->currentRow(), 0)->data(Qt::UserRole + 3).toString(), currentAnchor);
+    QCOMPARE(fileTable->currentColumn(), 1);
+    QCOMPARE(anchorTable->currentColumn(), 1);
+    QCOMPARE(fileTable->verticalScrollBar()->value(), fileScroll);
+    QCOMPARE(anchorTable->verticalScrollBar()->value(), anchorScroll);
+    QCOMPARE(window.focusWidget(), search);
+
+    for (int i = 0; i < 3; ++i) {
+        files[i].anchors[5].anchor.deleted = true;
+        files[i].anchors[8].anchor.deleted = true;
+    }
+    window.refreshLibrary();
+    window.showTrash();
+    QCOMPARE(window.visibleFileCount(), 3);
+    QVERIFY(window.selectIdentity(files[1].resource.id, files[1].anchors[8].anchor.id));
+    const auto trashFiles = selectedKeys(fileTable, Qt::UserRole + 1);
+    const auto trashAnchors = selectedKeys(anchorTable, Qt::UserRole + 3);
+    window.showActive();
+    QCOMPARE(selectedKeys(fileTable, Qt::UserRole + 1), expectedFiles);
+    QCOMPARE(selectedKeys(anchorTable, Qt::UserRole + 3), expectedAnchors);
+    window.showTrash();
+    QCOMPARE(selectedKeys(fileTable, Qt::UserRole + 1), trashFiles);
+    QCOMPARE(selectedKeys(anchorTable, Qt::UserRole + 3), trashAnchors);
+    window.showActive();
+    files[1].anchors[5].anchor.deleted = false;
+    files[1].anchors[8].anchor.deleted = false;
+    window.refreshLibrary();
+    window.showTrash();
+    QCOMPARE(window.visibleFileCount(), 2);
+    QCOMPARE(fileTable->currentRow(), 0);
+    QVERIFY(selectedKeys(fileTable, Qt::UserRole + 1) != trashFiles);
+    QCOMPARE(window.selectedFileCount(), 1);
+    window.showActive();
 
     window.setFilterText(QStringLiteral("Record 012"));
     QCOMPARE(window.visibleFileCount(), 1);
@@ -3896,6 +3958,7 @@ void WidgetSmokeTest::commandPanelDirectClipPickerOpensWithoutCommandPrefix()
     QVERIFY(commandEdit);
     QVERIFY(results);
     QVERIFY(libraryButton);
+    QVERIFY(commandEdit->placeholderText().isEmpty());
 
     queries.clear();
     panel.openClipSearch();
@@ -3954,6 +4017,11 @@ void WidgetSmokeTest::commandPanelDirectClipPickerOpensWithoutCommandPrefix()
     QVERIFY(!panel.isClipPicker());
     QVERIFY(libraryButton->isHidden());
     QCOMPARE(panel.commandText(), QString());
+    QVERIFY(commandEdit->placeholderText().isEmpty());
+    panel.openClipSearch();
+    panel.setCommandText(QStringLiteral("picker"));
+    commandEdit->clear();
+    QVERIFY(commandEdit->placeholderText().isEmpty());
     panel.hide();
 }
 
@@ -5415,10 +5483,11 @@ void WidgetSmokeTest::commandPanelPlainQueryEnterDispatchesByTargetType()
     };
 
     PinloomCommandPanel panel(options);
-    panel.setCommandText(QStringLiteral("launch"));
-
+    auto *commandEdit = panel.findChild<QLineEdit *>(QStringLiteral("commandSearchEdit"));
+    QVERIFY(commandEdit);
+    QTest::keyClicks(commandEdit, QStringLiteral("launch"));
     QVERIFY(panel.selectResultAt(1));
-    QVERIFY(panel.activateCurrentCommandItem());
+    QTest::keyClick(commandEdit, Qt::Key_Return);
     QCOMPARE(insertedClipIds, QStringList{QStringLiteral("clip-launch")});
     QCOMPARE(jumpedTargets.size(), 0);
     QCOMPARE(openedTargets.size(), 0);
