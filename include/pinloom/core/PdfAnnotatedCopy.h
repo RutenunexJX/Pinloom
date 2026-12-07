@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QJsonObject>
 #include <QRectF>
 #include <QString>
 #include <atomic>
@@ -80,10 +81,12 @@ struct PdfAnnotatedCopyResult {
 };
 
 QString defaultPdfAnchorPresentationCacheDirectory();
+QString verifyPdfLocatorDocument(const QString &file, QJsonObject &document, const std::atomic_bool *canceled = nullptr);
 PdfPageGeometryResult inspectPdfPageGeometry(const QString &sourceFilePath,
                                              int pageNumber);
 PdfSourceFingerprint fingerprintPdfSource(const QString &sourceFilePath,
-                                          const PdfAnnotatedCopyCancellation *cancellation = nullptr);
+                                          const PdfAnnotatedCopyCancellation *cancellation = nullptr,
+                                          const std::atomic_bool *cancelFlag = nullptr);
 QByteArray pdfAnchorPresentationCacheKey(const PdfAnnotatedCopyRequest &request,
                                          const PdfSourceFingerprint &fingerprint);
 QString pdfAnchorPresentationCacheFilePath(const PdfAnnotatedCopyRequest &request,

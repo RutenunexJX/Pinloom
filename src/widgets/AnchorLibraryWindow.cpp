@@ -5,6 +5,7 @@
 
 #include "pinloom/core/AnchorLibraryPolicy.h"
 #include "pinloom/core/AnchorLocator.h"
+#include "pinloom/core/AnchorTarget.h"
 #include "pinloom/core/SumatraPdfCommand.h"
 #include "pinloom/widgets/AnchorLocatorPreviewWidget.h"
 #include "pinloom/widgets/PinloomVisualTheme.h"
@@ -462,11 +463,7 @@ QString fileGroupingKey(const Resource &resource)
     if (location.isEmpty()) {
         return state + QStringLiteral("resource:%1").arg(resource.id);
     }
-    if (location.contains(QStringLiteral("://"))) {
-        return state + QStringLiteral("url:%1").arg(location.toCaseFolded());
-    }
-    const QString path = QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(location).absoluteFilePath()));
-    return state + QStringLiteral("path:%1").arg(path.toCaseFolded());
+    return state + resourceLocationKey(location);
 }
 
 void mergeResourceMetadata(Resource &target, const Resource &source)
@@ -588,7 +585,7 @@ struct AnchorLibraryWindow::FileViewData {
 
     void prepareForDisplay(bool sortTags)
     {
-        key = fileGroupingKey(file->resource);
+        key = file->rowKey;
         aliases = file->resource.aliases.join(QLatin1Char(','));
         if (sortTags) tags = file->resource.tags.join(QLatin1Char(','));
         type = resourceKindLabel(file->resource.kind);
@@ -1230,6 +1227,8 @@ void AnchorLibraryWindow::refreshLibrary()
     fileResourceIds_.clear();
     fileIndexByKey_.clear();
     fileIndexByKey_.reserve(provided.size());
+    QHash<QString, qsizetype> rowsByLocation;
+    QList<QStringList> owners;
     for (AnchorLibraryFile file : provided) {
         for (AnchorLibraryAnchor &entry : file.anchors) {
             if (entry.resourceId.trimmed().isEmpty()) entry.resourceId = file.resource.id;
@@ -1239,22 +1238,31 @@ void AnchorLibraryWindow::refreshLibrary()
         file.resource.anchors.clear();
         if (file.usage.resourceId.trimmed().isEmpty()) file.usage.resourceId = file.resource.id;
         const QString key = fileGroupingKey(file.resource);
-        // Anchorless records still own metadata when multiple records share a file row.
-        appendResourceId(fileResourceIds_[key], file.resource.id);
-        const auto existing = fileIndexByKey_.constFind(key);
-        if (existing == fileIndexByKey_.constEnd()) {
-            fileIndexByKey_.insert(key, files_.size());
+        const auto row = rowsByLocation.value(key, files_.size());
+        if (row == files_.size()) {
+            rowsByLocation.insert(key, row);
+            file.rowKey = key;
             files_.append(file);
+            owners.append(QStringList{});
         } else {
-            AnchorLibraryFile &grouped = files_[existing.value()];
+            AnchorLibraryFile &grouped = files_[row];
             mergeResourceMetadata(grouped.resource, file.resource);
             mergeUsage(grouped.usage, file.usage);
             for (const AnchorLibraryAnchor &entry : file.anchors) appendUniqueAnchor(grouped, entry);
         }
+        appendResourceId(owners[row], file.resource.id);
     }
-    for (auto it = fileIndexByKey_.cbegin(); it != fileIndexByKey_.cend(); ++it) {
-        auto &ids = fileResourceIds_[it.key()];
-        for (const auto &entry : std::as_const(files_).at(it.value()).anchors) appendResourceId(ids, entry.resourceId);
+    for (qsizetype row = 0; row < files_.size(); ++row) {
+        auto &file = files_[row];
+        auto &ids = owners[row];
+        if (!ids.isEmpty()) {
+            // Pending edits and selection belong to database records, even after an atomic file replacement.
+            file.rowKey = (file.resource.deleted ? QStringLiteral("archived:id:") : QStringLiteral("active:id:"))
+                + *std::min_element(ids.cbegin(), ids.cend());
+        }
+        for (const auto &entry : std::as_const(file.anchors)) appendResourceId(ids, entry.resourceId);
+        fileIndexByKey_.insert(file.rowKey, row);
+        fileResourceIds_.insert(file.rowKey, std::move(ids));
     }
     refreshFilterChoices();
     applyFilter();
@@ -1551,7 +1559,7 @@ bool AnchorLibraryWindow::clearSelectedAnchorlessFileMetadata()
     }
     const QStringList ids = selectedResourceIds();
     QStringList keys;
-    for (const auto *file : files) keys.append(fileGroupingKey(file->resource));
+    for (const auto *file : files) keys.append(file->rowKey);
     if (!confirmOperation(tr("Clear File Tags and Aliases"),
                           tr("Clear all Tags and Aliases for %1 selected file(s) without active anchors?\n\n"
                              "Source files and anchors in Trash will not be changed. This operation can be undone.")
@@ -2287,7 +2295,7 @@ QList<AnchorLibraryAnchor> AnchorLibraryWindow::scopedAnchors(const AnchorLibrar
 
 QStringList AnchorLibraryWindow::resourceIdsForFile(const AnchorLibraryFile &file) const
 {
-    return fileResourceIds_.value(fileGroupingKey(file.resource));
+    return fileResourceIds_.value(file.rowKey);
 }
 
 QStringList AnchorLibraryWindow::selectedResourceIds() const

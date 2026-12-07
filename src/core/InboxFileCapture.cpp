@@ -81,13 +81,8 @@ QString pathKeyForId(const QString &filePath)
 
 bool samePath(const QString &left, const QString &right)
 {
-    return normalizedInboxFilePath(left).compare(normalizedInboxFilePath(right),
-#ifdef Q_OS_WIN
-                                                  Qt::CaseInsensitive
-#else
-                                                  Qt::CaseSensitive
-#endif
-                                                  ) == 0;
+    const auto a = normalizedInboxFilePath(left), b = normalizedInboxFilePath(right);
+    return a == b || resourceLocationKey(a) == resourceLocationKey(b);
 }
 
 bool moveFileWithFallback(const QString &source, const QString &destination)
@@ -103,6 +98,15 @@ bool moveFileWithFallback(const QString &source, const QString &destination)
     }
     QFile::remove(destination);
     return false;
+}
+
+bool identicalFileContents(const QString &source, const QString &destination)
+{
+    QFile first(source), second(destination);
+    if (!first.open(QIODevice::ReadOnly) || !second.open(QIODevice::ReadOnly)
+        || first.size() != second.size()) return false;
+    QCryptographicHash a(QCryptographicHash::Sha256), b(QCryptographicHash::Sha256);
+    return a.addData(&first) && b.addData(&second) && a.result() == b.result();
 }
 
 ResourceKind resourceKindForPath(const QFileInfo &info)
@@ -164,7 +168,7 @@ std::optional<Resource> findFileResource(const ILibraryRepository &repository, c
     QString deletedId;
     for (const auto &location : repository.resourceLocations()) {
         const QString path = localPathFromAnchorTarget(location.location);
-        if (!QDir::isAbsolutePath(path) || pathKeyForId(path) != key) continue;
+        if (!QDir::isAbsolutePath(path) || pathKeyForId(path) != key || !samePath(path, filePath)) continue;
         QString &match = location.deleted ? deletedId : activeId;
         if (match.isEmpty() || location.resourceId < match) match = location.resourceId;
     }
@@ -314,6 +318,12 @@ InboxFileSaveResult saveInboxFile(ILibraryRepository &repository, const InboxFil
                     result.status = QStringLiteral("The managed Pinloom file already exists");
                     return result;
                 }
+                if (!destinationInfo.isFile() || !identicalFileContents(sourcePath, storedPath)) {
+                    result.filePath = storedPath;
+                    result.status = QStringLiteral("Cannot reuse the existing managed file: contents differ or could not be verified. File: %1")
+                                        .arg(QDir::toNativeSeparators(storedPath));
+                    return result;
+                }
             } else if (request.mode == InboxFileArchiveMode::Copy) {
                 if (!QFile::copy(sourcePath, storedPath)) {
                     result.status = QStringLiteral("Unable to copy the file into the Pinloom library");
@@ -335,14 +345,15 @@ InboxFileSaveResult saveInboxFile(ILibraryRepository &repository, const InboxFil
     mutation.upserts = {resource};
     if (request.pinned || request.replaceMetadata) mutation.resourcePinUpdates = {{resource.id, request.pinned}};
     if (!repository.applyBatch(mutation)) {
-        if (copiedFile) {
-            QFile::remove(storedPath);
-        } else if (movedFile) {
-            moveFileWithFallback(storedPath, sourcePath);
-        }
         result.status = repository.lastError().trimmed().isEmpty()
             ? QStringLiteral("Unable to save Inbox file")
             : repository.lastError();
+        if ((movedFile && !moveFileWithFallback(storedPath, sourcePath))
+            || (copiedFile && !QFile::remove(storedPath))) {
+            result.filePath = storedPath;
+            result.status += QStringLiteral("\nRollback failed. Check the managed file at %1 and the original location %2.")
+                                 .arg(QDir::toNativeSeparators(storedPath), QDir::toNativeSeparators(sourcePath));
+        }
         return result;
     }
 

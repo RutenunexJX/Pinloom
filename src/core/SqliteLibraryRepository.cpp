@@ -1191,9 +1191,10 @@ QList<SearchResult> SqliteLibraryRepository::search(const SearchQuery &query,
     const QStringList plainTokens = plainSearchTokensFromText(query.text);
     const QString ftsQuery = plainTokens.isEmpty() ? QString() : plainTokens.join(QStringLiteral("* ")) + QLatin1Char('*');
     // Ranking an empty query needs only location, title and usage unless context tags are active.
-    const bool rankBeforeHydration = plainTokens.isEmpty() && query.limit > 0
+    const bool searchFiles = query.resultKind != SearchResultKind::Anchors;
+    const bool rankBeforeHydration = searchFiles && plainTokens.isEmpty() && query.limit > 0
         && !query.deletedOnly && query.contextTags.isEmpty();
-    const bool entireCatalog = plainTokens.isEmpty() && query.limit <= 0 && !query.deletedOnly
+    const bool entireCatalog = searchFiles && plainTokens.isEmpty() && query.limit <= 0 && !query.deletedOnly
         && query.requiredTags.isEmpty() && query.requiredLocationPrefixes.isEmpty() && query.requiredKinds.isEmpty();
     // Hold a read cursor until ranking and materialization are both complete.
     QSqlQuery snapshotCursor(database_);
@@ -1264,24 +1265,19 @@ QList<SearchResult> SqliteLibraryRepository::search(const SearchQuery &query,
     }
 
     QSqlQuery sqlQuery(database_);
-    sqlQuery.setForwardOnly(true);
-    sqlQuery.prepare(sql);
-    if (!ftsQuery.isEmpty()) {
-        sqlQuery.addBindValue(ftsQuery);
-    }
-    for (const QString &tag : query.requiredTags) {
-        sqlQuery.addBindValue(tag);
-    }
-    for (ResourceKind kind : query.requiredKinds) {
-        sqlQuery.addBindValue(resourceKindToString(kind));
-    }
-
-    if (!sqlQuery.exec()) {
-        setLastError(sqlQuery.lastError().text());
-        return results;
+    if (searchFiles) {
+        sqlQuery.setForwardOnly(true);
+        sqlQuery.prepare(sql);
+        if (!ftsQuery.isEmpty()) sqlQuery.addBindValue(ftsQuery);
+        for (const QString &tag : query.requiredTags) sqlQuery.addBindValue(tag);
+        for (ResourceKind kind : query.requiredKinds) sqlQuery.addBindValue(resourceKindToString(kind));
+        if (!sqlQuery.exec()) {
+            setLastError(sqlQuery.lastError().text());
+            return results;
+        }
     }
 
-    while (sqlQuery.next()) {
+    while (searchFiles && sqlQuery.next()) {
         if (readCounts) ++readCounts->candidateRows;
         const QString id = sqlQuery.value(0).toString();
         if (rankBeforeHydration) {
@@ -1337,7 +1333,7 @@ QList<SearchResult> SqliteLibraryRepository::search(const SearchQuery &query,
         }
     }
 
-    if (!ftsQuery.isEmpty() || query.deletedOnly) {
+    if (query.resultKind == SearchResultKind::Anchors || (query.resultKind != SearchResultKind::Files && (!ftsQuery.isEmpty() || query.deletedOnly))) {
         QString anchorSql;
         if (ftsQuery.isEmpty()) {
             anchorSql = QStringLiteral(
@@ -1976,7 +1972,7 @@ bool SqliteLibraryRepository::backupDatabase(const QString &destinationPath)
     return true;
 }
 
-bool SqliteLibraryRepository::restoreDatabase(const QString &sourcePath)
+bool SqliteLibraryRepository::restoreDatabase(const QString &sourcePath, const std::function<QString()> &beforeReplace)
 {
     if (sourcePath.trimmed().isEmpty()) {
         setLastError(QStringLiteral("Database restore path is required"));
@@ -1990,13 +1986,19 @@ bool SqliteLibraryRepository::restoreDatabase(const QString &sourcePath)
         return false;
     }
 
+    const QString replacementCopy = destination + QStringLiteral(".restore-new-")
+        + QUuid::createUuid().toString(QUuid::Id128);
+    if (!QFile::copy(source, replacementCopy)) {
+        setLastError(QStringLiteral("Unable to stage the selected database backup"));
+        return false;
+    }
     const QString validationConnection = QStringLiteral("pinloom_restore_validation_%1")
                                              .arg(QUuid::createUuid().toString(QUuid::Id128));
     bool validBackup = false;
     {
         QSqlDatabase validation = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), validationConnection);
         validation.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
-        validation.setDatabaseName(source);
+        validation.setDatabaseName(replacementCopy);
         if (validation.open()) {
             QSqlQuery query(validation);
             validBackup = query.exec(QStringLiteral(
@@ -2009,6 +2011,7 @@ bool SqliteLibraryRepository::restoreDatabase(const QString &sourcePath)
     }
     QSqlDatabase::removeDatabase(validationConnection);
     if (!validBackup) {
+        QFile::remove(replacementCopy);
         setLastError(QStringLiteral("The selected file is not a Pinloom SQLite backup"));
         return false;
     }
@@ -2016,13 +2019,13 @@ bool SqliteLibraryRepository::restoreDatabase(const QString &sourcePath)
     const QString rollbackCopy = destination
         + QStringLiteral(".restore-rollback-")
         + QUuid::createUuid().toString(QUuid::Id128);
-    const QString replacementCopy = destination
-        + QStringLiteral(".restore-new-")
-        + QUuid::createUuid().toString(QUuid::Id128);
-    QFile::remove(replacementCopy);
-    if (!QFile::copy(source, replacementCopy)) {
-        setLastError(QStringLiteral("Unable to stage the selected database backup"));
-        return false;
+    if (beforeReplace) {
+        const QString error = beforeReplace();
+        if (!error.isEmpty()) {
+            QFile::remove(replacementCopy);
+            setLastError(error);
+            return false;
+        }
     }
     QSqlQuery checkpoint(database_);
     if (!checkpoint.exec(QStringLiteral("PRAGMA wal_checkpoint(TRUNCATE)"))

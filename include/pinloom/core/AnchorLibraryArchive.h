@@ -29,7 +29,8 @@ public:
     AnchorLibraryOperationResult backupDatabase(const QString &filePath) const;
     AnchorLibraryOperationResult restoreDatabase(const QString &filePath);
     AnchorLibraryOperationResult createAutomaticBackup(const QString &directoryPath,
-                                                        int retainedBackupCount = 10) const;
+                                                        int retainedBackupCount = 10,
+                                                        const QString &protectedBackup = {}) const;
 
 private:
     QString automaticBackupPath(const QString &directoryPath, const QString &prefix) const;

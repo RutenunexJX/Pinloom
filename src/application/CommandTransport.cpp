@@ -7,13 +7,6 @@
 
 namespace Pinloom {
 
-LibrarySessionLock::LibrarySessionLock(const QString &path)
-    : lock_(QDir(path).filePath(QStringLiteral(".pinloom-session.lock")))
-{
-    lock_.setStaleLockTime(0);
-}
-bool LibrarySessionLock::tryLock() { return lock_.tryLock(0); }
-
 CommandServer::CommandServer(CommandService &service, QObject *parent)
     : QObject(parent), service_(service)
 {

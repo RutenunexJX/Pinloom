@@ -10,6 +10,8 @@
 #include "pinloom/core/SumatraPdfDdeClient.h"
 #include "pinloom/core/SumatraPdfForegroundCapture.h"
 #include "pinloom/core/SqliteLibraryRepository.h"
+#include "pinloom/core/InboxFileCapture.h"
+#include <QFile>
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -25,6 +27,8 @@ class AnchorCaptureTest : public QObject {
     Q_OBJECT
 
 private slots:
+    void failedInboxMovePreservesOriginalBytes_data();
+    void failedInboxMovePreservesOriginalBytes();
     void buildsManualSumatraPdfRectAnchor();
     void buildsManualSumatraPdfPageAnchor();
     void reportsMissingSumatraPdfCaptureInputs();
@@ -76,7 +80,10 @@ public:
     bool softDeleteAnchor(const QString &, const Anchor &) override { return false; }
     bool restoreAnchor(const QString &, const Anchor &) override { return false; }
     bool clearResources() override { return true; }
-    bool applyBatch(const LibraryBatchMutation &) override { return false; }
+    bool applyBatch(const LibraryBatchMutation &batch) override { return onBatch ? onBatch(batch) : false; }
+    std::function<bool(const LibraryBatchMutation &)> onBatch;
+    QString lastError() const override { return error; }
+    QString error;
     bool recordResourceOpen(const QString &) override { return false; }
     bool setResourcePinned(const QString &, bool) override { return false; }
     std::optional<ResourceUsage> resourceUsage(const QString &) const override { return std::nullopt; }
@@ -86,6 +93,71 @@ public:
     int upsertCount = 0;
     Resource lastResource;
 };
+
+void AnchorCaptureTest::failedInboxMovePreservesOriginalBytes_data()
+{
+    QTest::addColumn<bool>("blockReturn");
+    QTest::newRow("rollback") << false;
+    QTest::newRow("occupied-original") << true;
+}
+
+void AnchorCaptureTest::failedInboxMovePreservesOriginalBytes()
+{
+    QFETCH(bool, blockReturn);
+    QTemporaryDir dir;
+    dir.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
+    SqliteLibraryRepository database;
+    QVERIFY(database.open(dir.filePath("library.sqlite3")) && database.initialize());
+    Resource existing;
+    existing.id = "existing";
+    existing.title = "already owned name";
+    existing.kind = ResourceKind::File;
+    existing.location = dir.filePath("existing.txt");
+    QVERIFY2(database.upsertResource(existing), qPrintable(database.lastError()));
+    QFile source(dir.filePath("original.txt"));
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    QCOMPARE(source.write("original bytes"), 14);
+    source.close();
+    InboxFileSaveRequest request;
+    request.name = existing.title;
+    request.filePath = source.fileName();
+    request.mode = InboxFileArchiveMode::Move;
+    request.managedLibraryDirectory = dir.filePath("managed");
+    const auto path = managedInboxFilePath(request.filePath, request.managedLibraryDirectory);
+    RejectingRepository boundary;
+    bool injected = false;
+    boundary.onBatch = [&](const LibraryBatchMutation &batch) {
+        injected = !QFileInfo::exists(source.fileName()) && QFileInfo::exists(path);
+        if (blockReturn && source.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+            source.write("other bytes");
+            source.close();
+        }
+        const bool committed = database.applyBatch(batch);
+        boundary.error = database.lastError();
+        return committed;
+    };
+    const auto failed = saveInboxFile(boundary, request);
+    QVERIFY(injected && !failed.success());
+    QVERIFY(!boundary.error.isEmpty() && failed.status.contains(boundary.error));
+    QCOMPARE(database.allResources().size(), 1);
+    QCOMPARE(database.findResource("existing")->title, existing.title);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    const QByteArray atSource = source.readAll();
+    QCOMPARE(atSource, blockReturn ? QByteArray("other bytes") : QByteArray("original bytes"));
+    QFile managed(path);
+    QCOMPARE(managed.exists(), blockReturn);
+    QByteArray atManaged;
+    if (blockReturn) {
+        QVERIFY(managed.open(QIODevice::ReadOnly));
+        atManaged = managed.readAll();
+        QCOMPARE(atManaged, QByteArray("original bytes"));
+        QCOMPARE(failed.filePath, path);
+        QVERIFY(failed.status.contains(QDir::toNativeSeparators(path)));
+        QVERIFY(failed.status.contains(QDir::toNativeSeparators(source.fileName())));
+    }
+    qInfo() << "PL-15 source" << source.fileName() << atSource << "managed" << path << atManaged
+            << "database" << database.databasePath() << "response" << failed.status;
+}
 
 static PdfCaptureRequest validRectRequest()
 {

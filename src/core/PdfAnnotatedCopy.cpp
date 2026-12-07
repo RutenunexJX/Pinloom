@@ -2166,7 +2166,8 @@ PdfPageGeometryResult inspectPdfPageGeometry(const QString &sourceFilePath,
 }
 
 PdfSourceFingerprint fingerprintPdfSource(const QString &sourceFilePath,
-                                          const PdfAnnotatedCopyCancellation *cancellation)
+                                          const PdfAnnotatedCopyCancellation *cancellation,
+                                          const std::atomic_bool *cancelFlag)
 {
     PdfSourceFingerprint result;
     if (stopIfCanceled(cancellation, &result.error)) return result;
@@ -2186,6 +2187,10 @@ PdfSourceFingerprint fingerprintPdfSource(const QString &sourceFilePath,
     QCryptographicHash hash(QCryptographicHash::Sha256);
     QByteArray buffer(1024 * 1024, '\0');
     while (true) {
+        if (cancelFlag && cancelFlag->load()) {
+            result.error = QStringLiteral("PDF verification canceled");
+            return result;
+        }
         if (stopIfCanceled(cancellation, &result.error)) return result;
         const qint64 read = file.read(buffer.data(), buffer.size());
         if (read < 0) {
@@ -2205,6 +2210,27 @@ PdfSourceFingerprint fingerprintPdfSource(const QString &sourceFilePath,
     }
     result.sha256 = hash.result();
     return result;
+}
+
+QString verifyPdfLocatorDocument(const QString &file, QJsonObject &document, const std::atomic_bool *canceled)
+{
+    const QFileInfo source(file);
+    if (!source.isFile() || !source.isReadable())
+        return QStringLiteral("The original PDF is missing or unreadable");
+    const bool hasHash = document.contains("sha256");
+    if ((!hasHash || document.contains("size")) && QString::number(source.size()) != document["size"].toString())
+        return QStringLiteral("The original PDF changed; capture the selection again");
+    if (hasHash) {
+        const auto fingerprint = fingerprintPdfSource(file, nullptr, canceled);
+        if (!fingerprint.success()) return fingerprint.error;
+        if (QString::fromLatin1(fingerprint.sha256.toHex()).compare(document["sha256"].toString(), Qt::CaseInsensitive) != 0)
+            return QStringLiteral("The original PDF content changed; capture the selection again");
+        document["size"] = QString::number(fingerprint.size);
+        document["modifiedMilliseconds"] = QString::number(fingerprint.modifiedMilliseconds);
+    } else if (QString::number(source.lastModified().toMSecsSinceEpoch()) != document["modifiedMilliseconds"].toString()) {
+        return QStringLiteral("The original PDF changed; capture the selection again");
+    }
+    return {};
 }
 
 QByteArray pdfAnchorPresentationCacheKey(const PdfAnnotatedCopyRequest &request,

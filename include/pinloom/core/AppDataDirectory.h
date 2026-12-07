@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QString>
+#include <QLockFile>
+#include <memory>
 
 class QSettings;
 
@@ -16,8 +18,19 @@ struct AppDataDirectoryResult {
 };
 
 QString configuredAppDataDirectory(QSettings &settings, const QString &defaultDirectory);
+class LibrarySessionLock {
+public:
+    explicit LibrarySessionLock(const QString &libraryPath);
+    bool tryLock();
+private:
+    QString reservationPath_;
+    QLockFile lock_;
+    friend AppDataDirectoryResult prepareAppDataDirectory(QSettings &, const QString &, std::unique_ptr<LibrarySessionLock> *);
+};
+
 AppDataDirectoryResult prepareAppDataDirectory(QSettings &settings,
-                                                const QString &defaultDirectory);
+                                                const QString &defaultDirectory,
+                                                std::unique_ptr<LibrarySessionLock> *activatedLock = nullptr);
 bool stageAppDataDirectoryChange(QSettings &settings,
                                  const QString &activeDirectory,
                                  const QString &requestedDirectory,

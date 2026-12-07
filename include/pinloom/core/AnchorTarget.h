@@ -24,6 +24,7 @@ struct ResolvedAnchorTarget {
 };
 
 QString localPathFromAnchorTarget(const QString &target);
+QString resourceLocationKey(const QString &location);
 ResolvedAnchorTarget resolveAnchorTarget(const Anchor &anchor,
                                          const QStringList &locatorCandidates,
                                          const QString &resourceLocation);

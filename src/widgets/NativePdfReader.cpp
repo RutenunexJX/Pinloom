@@ -1,5 +1,6 @@
 #include "pinloom/widgets/NativePdfReader.h"
 #include "pinloom/core/PinloomStartup.h"
+#include "pinloom/core/PdfAnnotatedCopy.h"
 #include "pinloom/core/SumatraPdfCommand.h"
 #include <QCoreApplication>
 #include <QDateTime>
@@ -230,19 +231,17 @@ SumatraPdfDdeFileState requestPairedPdfReaderState(
 #endif
 }
 
+
 NativePdfReaderResult openNativePdfReader(
     const QString &profileDirectory,
     const QString &file, const QJsonObject &locator,
     const std::shared_ptr<std::atomic_bool> &canceled)
 {
+    auto document = locator["document"].toObject();
+    const auto error = verifyPdfLocatorDocument(file, document, canceled.get());
+    if (!error.isEmpty()) return {false, error};
     const QString executable = pairedSumatraPdfExecutablePath();
     const QFileInfo source(file);
-    const auto document = locator["document"].toObject();
-    if (!source.isFile() || !source.isReadable())
-        return {false, QStringLiteral("The original PDF is missing or unreadable")};
-    if (source.size() != document["size"].toString().toLongLong()
-        || source.lastModified().toMSecsSinceEpoch() != document["modifiedMilliseconds"].toString().toLongLong())
-        return {false, QStringLiteral("The original PDF changed; capture the selection again")};
     if (!QFileInfo(executable).isFile())
         return {false, missingReaderMessage(executable)};
 #ifdef Q_OS_WIN

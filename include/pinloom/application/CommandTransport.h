@@ -1,19 +1,12 @@
 #pragma once
 
 #include "pinloom/application/CommandService.h"
+#include "pinloom/core/AppDataDirectory.h"
 #include <QLocalServer>
 #include <QLockFile>
 #include <memory>
 
 namespace Pinloom {
-
-class LibrarySessionLock {
-public:
-    explicit LibrarySessionLock(const QString &libraryPath);
-    bool tryLock();
-private:
-    QLockFile lock_;
-};
 
 class CommandServer final : public QObject {
 public:

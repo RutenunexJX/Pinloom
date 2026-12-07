@@ -13,6 +13,13 @@ namespace {
 
 constexpr auto DataDirectoryKey = "storage/dataDirectory";
 constexpr auto PendingDataDirectoryKey = "storage/pendingDataDirectory";
+constexpr auto SessionLockName = ".pinloom-session.lock";
+
+QString migrationReservationPath(const QString &path)
+{
+    const QFileInfo info(QDir::cleanPath(path));
+    return info.dir().filePath(QLatin1Char('.') + info.fileName() + QStringLiteral(".pinloom-migration.lock"));
+}
 
 QString absoluteDirectoryPath(const QString &path)
 {
@@ -68,6 +75,7 @@ bool copyDirectoryTree(const QString &sourcePath, const QString &targetPath, QSt
         iterator.next();
         const QFileInfo entry = iterator.fileInfo();
         const QString relative = source.relativeFilePath(entry.absoluteFilePath());
+        if (relative == QLatin1String(SessionLockName)) continue;
         const QString destination = QDir(targetPath).filePath(relative);
         if (entry.isDir()) {
             if (!QDir().mkpath(destination)) {
@@ -97,9 +105,9 @@ bool copyDirectoryTree(const QString &sourcePath, const QString &targetPath, QSt
 bool directoryIsEmpty(const QString &path)
 {
     const QDir directory(path);
-    return !directory.exists()
-        || directory.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System)
-               .isEmpty();
+    auto entries = directory.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
+    entries.removeAll(QString::fromLatin1(SessionLockName));
+    return entries.isEmpty();
 }
 
 bool isExistingPinloomDataDirectory(const QString &path)
@@ -110,6 +118,23 @@ bool isExistingPinloomDataDirectory(const QString &path)
 }
 
 } // namespace
+
+LibrarySessionLock::LibrarySessionLock(const QString &path)
+    : reservationPath_(migrationReservationPath(path)), lock_(QDir(path).filePath(QString::fromLatin1(SessionLockName)))
+{
+    lock_.setStaleLockTime(0);
+}
+
+bool LibrarySessionLock::tryLock()
+{
+    if (!lock_.tryLock(0)) return false;
+    if (!QFileInfo::exists(reservationPath_)) return true;
+    QLockFile reservation(reservationPath_);
+    reservation.setStaleLockTime(0);
+    if (reservation.tryLock(0)) return true;
+    lock_.unlock();
+    return false;
+}
 
 bool AppDataDirectoryResult::succeeded() const
 {
@@ -125,7 +150,8 @@ QString configuredAppDataDirectory(QSettings &settings, const QString &defaultDi
 }
 
 AppDataDirectoryResult prepareAppDataDirectory(QSettings &settings,
-                                                const QString &defaultDirectory)
+                                                const QString &defaultDirectory,
+                                                std::unique_ptr<LibrarySessionLock> *activatedLock)
 {
     AppDataDirectoryResult result;
     result.directory = configuredAppDataDirectory(settings, defaultDirectory);
@@ -152,6 +178,22 @@ AppDataDirectoryResult prepareAppDataDirectory(QSettings &settings,
         result.error = QStringLiteral("The current and requested data directories cannot contain one another");
         return result;
     }
+    if (!QDir().mkpath(result.directory) || !QDir().mkpath(QFileInfo(pending).absolutePath())) {
+        result.error = QStringLiteral("Unable to prepare the source or destination directory for migration");
+        return result;
+    }
+    LibrarySessionLock sourceLock(result.directory);
+    if (!sourceLock.tryLock()) {
+        result.error = QStringLiteral("Migration deferred: the source library is busy: %1").arg(result.directory);
+        return result;
+    }
+    auto targetLock = std::make_unique<LibrarySessionLock>(pending);
+    QLockFile reservation(targetLock->reservationPath_);
+    reservation.setStaleLockTime(0);
+    if (!reservation.tryLock(0) || !QDir().mkpath(pending) || !targetLock->lock_.tryLock(0)) {
+        result.error = QStringLiteral("Migration deferred: the destination library is busy or unavailable: %1").arg(pending);
+        return result;
+    }
     if (!directoryIsEmpty(pending)) {
         if (!isExistingPinloomDataDirectory(pending)) {
             result.error = QStringLiteral(
@@ -162,53 +204,40 @@ AppDataDirectoryResult prepareAppDataDirectory(QSettings &settings,
 
         result.directory = pending;
         result.adoptedExisting = true;
+        if (activatedLock) *activatedLock = std::move(targetLock);
         settings.setValue(QString::fromLatin1(DataDirectoryKey), result.directory);
         settings.remove(QString::fromLatin1(PendingDataDirectoryKey));
         settings.sync();
         return result;
     }
 
-    const QFileInfo sourceInfo(result.directory);
-    if (!sourceInfo.exists()) {
-        if (!QDir().mkpath(pending)) {
-            result.error = QStringLiteral("Unable to create requested data directory: %1")
-                               .arg(QDir::toNativeSeparators(pending));
-            return result;
-        }
-    } else {
-        const QFileInfo targetInfo(pending);
-        const QString targetParent = targetInfo.absolutePath();
-        if (!QDir().mkpath(targetParent)) {
-            result.error = QStringLiteral("Unable to create requested data directory parent: %1")
-                               .arg(QDir::toNativeSeparators(targetParent));
-            return result;
-        }
-        if (targetInfo.exists() && !QDir(targetParent).rmdir(targetInfo.fileName())) {
-            result.error = QStringLiteral("Unable to prepare empty requested data directory: %1")
-                               .arg(QDir::toNativeSeparators(pending));
-            return result;
-        }
-
-        const QString stagingName = QStringLiteral(".%1.pinloom-migrating-%2")
-                                        .arg(targetInfo.fileName(),
-                                             QUuid::createUuid().toString(QUuid::WithoutBraces));
-        const QString stagingPath = QDir(targetParent).filePath(stagingName);
-        QString copyError;
-        if (!copyDirectoryTree(result.directory, stagingPath, &copyError)) {
-            QDir(stagingPath).removeRecursively();
-            result.error = copyError;
-            return result;
-        }
-        if (!QDir(targetParent).rename(stagingName, targetInfo.fileName())) {
-            QDir(stagingPath).removeRecursively();
-            result.error = QStringLiteral("Unable to activate migrated data directory: %1")
-                               .arg(QDir::toNativeSeparators(pending));
-            return result;
-        }
+    const QFileInfo targetInfo(pending);
+    QDir targetParent = targetInfo.dir();
+    const QString stagingName = QStringLiteral(".%1.pinloom-migrating-%2")
+        .arg(targetInfo.fileName(), QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const QString stagingPath = targetParent.filePath(stagingName);
+    QString copyError;
+    if (!copyDirectoryTree(result.directory, stagingPath, &copyError)) {
+        QDir(stagingPath).removeRecursively();
+        result.error = copyError;
+        return result;
+    }
+    // The sibling reservation covers the switch while the directory's own lock is released.
+    targetLock->lock_.unlock();
+    if (!targetParent.rmdir(targetInfo.fileName()) || !targetParent.rename(stagingName, targetInfo.fileName())) {
+        QDir(stagingPath).removeRecursively();
+        result.error = QStringLiteral("Unable to activate migrated data directory: %1")
+                           .arg(QDir::toNativeSeparators(pending));
+        return result;
+    }
+    if (!targetLock->lock_.tryLock(0)) {
+        result.error = QStringLiteral("Migration copied the library but the destination is busy: %1").arg(pending);
+        return result;
     }
 
     result.directory = pending;
     result.migrated = true;
+    if (activatedLock) *activatedLock = std::move(targetLock);
     settings.setValue(QString::fromLatin1(DataDirectoryKey), result.directory);
     settings.remove(QString::fromLatin1(PendingDataDirectoryKey));
     settings.sync();

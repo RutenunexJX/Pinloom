@@ -13,10 +13,12 @@
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QTest>
+#include <future>
 
 using namespace Pinloom;
 class CliContractTest : public QObject {
     Q_OBJECT
+    QString lastCode;
     QJsonObject call(const QString &library, const QString &method, const QJsonObject &params = {}, int expected = 0)
     {
         QProcess process;
@@ -36,9 +38,162 @@ class CliContractTest : public QObject {
         if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != expected
             || doc.object()["exitCode"].toInt() != expected)
             QTest::qFail(qPrintable(QString::fromUtf8(stdoutBytes)), __FILE__, __LINE__);
+        lastCode = doc.object()["error"].toObject()["code"].toString();
         return doc.object()["result"].toObject();
     }
 private slots:
+    void secondProcessReturnsPrimaryActivationOutcome()
+    {
+        QTemporaryDir temp;
+        const QString library = temp.filePath("isolated-library");
+        call(library, "library.init");
+        const auto app = QDir(QCoreApplication::applicationDirPath()).filePath("pinloom_app.exe");
+        const QStringList arguments{"--library", library, "--hidden", "--no-global-hooks"};
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert("QT_QPA_PLATFORM", "offscreen");
+        QProcess primary;
+        primary.setProcessEnvironment(environment);
+        primary.setProcessChannelMode(QProcess::MergedChannels);
+        primary.start(app, arguments);
+        QVERIFY(primary.waitForStarted());
+        const QJsonObject status{{"protocol","pinloom-cli/v1"},{"library",canonicalLibraryPath(library)},
+            {"method","session.status"},{"baseDirectory",temp.path()},{"params",QJsonObject{}}};
+        QTRY_VERIFY_WITH_TIMEOUT(primary.state() == QProcess::NotRunning || sendLibraryCommand(library, status, 250).connected, 10000);
+        QVERIFY2(primary.state() != QProcess::NotRunning,
+                 qPrintable(QStringLiteral("Primary exited %1: %2").arg(primary.exitCode()).arg(QString::fromLocal8Bit(primary.readAll()))));
+        for (const auto &link : {QString(), QStringLiteral("pinloom://anchor/missing-id")}) {
+            QProcess secondary;
+            secondary.setProcessEnvironment(environment);
+            auto args = arguments;
+            if (!link.isEmpty()) args.append(link);
+            secondary.start(app, args);
+            QVERIFY(secondary.waitForFinished(10000));
+            QCOMPARE(secondary.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(secondary.exitCode(), link.isEmpty() ? 0 : 5);
+            qInfo() << "PL-16 primary PID" << primary.processId() << "secondary request"
+                    << (link.isEmpty() ? QStringLiteral("resident") : link) << "exit" << secondary.exitCode();
+        }
+        call(library, "session.close");
+        QVERIFY(primary.waitForFinished(10000) || primary.state() == QProcess::NotRunning);
+        QCOMPARE(primary.exitCode(), 0);
+    }
+
+    void searchFiltersResultKindBeforeLimit()
+    {
+        QTemporaryDir temp;
+        temp.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
+        call(temp.path(), "library.init");
+        {
+            SqliteLibraryRepository repository;
+            QVERIFY(repository.open(temp.filePath("pinloom.sqlite3")) && repository.initialize());
+            for (int i = 0; i < 4; ++i) {
+                Resource file;
+                file.id = file.title = QStringLiteral("file-%1").arg(i);
+                file.kind = ResourceKind::File;
+                file.location = temp.filePath(file.id + ".txt");
+                file.content = "needle";
+                for (int j = 0; i == 0 && j < 6; ++j) {
+                    Anchor anchor;
+                    anchor.id = anchor.name = QStringLiteral("needle-%1").arg(j);
+                    file.anchors.append(anchor);
+                }
+                QVERIFY2(repository.upsertResource(file), qPrintable(repository.lastError()));
+            }
+        }
+        for (const auto &kind : {QStringLiteral("files"), QStringLiteral("anchors")}) {
+            QJsonObject query{{"query","needle"},{"kind",kind},{"limit",1}};
+            const auto one = call(temp.path(), "search", query);
+            const auto hits = one["items"].toArray();
+            QCOMPARE(hits.size(), 1);
+            QVERIFY(one["truncated"].toBool());
+            query["limit"] = kind == "files" ? 4 : 6;
+            const auto all = call(temp.path(), "search", query);
+            QCOMPARE(all["items"].toArray().size(), query["limit"].toInt());
+            QCOMPARE(all["items"].toArray().first(), hits.first());
+            QVERIFY(!all["truncated"].toBool());
+            for (const auto &hit : all["items"].toArray())
+                QCOMPARE(hit.toObject()["kind"].toString(), kind == "files" ? QStringLiteral("resource") : QStringLiteral("anchor"));
+            query.remove("query");
+            const auto withoutText = call(temp.path(), "search", query);
+            QCOMPARE(withoutText["items"].toArray().size(), query["limit"].toInt());
+            qInfo() << "PL-17" << temp.path() << kind << one << "complete count" << all["items"].toArray().size();
+        }
+    }
+
+    void migrationSessionsProtectBothDirectories()
+    {
+        QTemporaryDir temp;
+        temp.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
+        const QString source = temp.filePath("source"), target = temp.filePath("target");
+        QSettings settings(temp.filePath("settings.ini"), QSettings::IniFormat);
+        call(source, "library.init");
+        QVERIFY(stageAppDataDirectoryChange(settings, source, target));
+        {
+            LibrarySessionLock writer(source);
+            QVERIFY(writer.tryLock());
+            const auto blocked = prepareAppDataDirectory(settings, source);
+            QVERIFY(blocked.error.contains("source library is busy"));
+            QCOMPARE(configuredAppDataDirectory(settings, source), source);
+        }
+        QVERIFY(QDir().mkpath(target));
+        {
+            LibrarySessionLock other(target);
+            QVERIFY(other.tryLock());
+            QVERIFY(prepareAppDataDirectory(settings, source).error.contains("destination library is busy"));
+        }
+        const auto clip = call(source, "clip.create", {{"name","Before migration"},{"text","committed before retry"},{"ifVersion","absent"}});
+        const auto id = clip["id"].toString();
+        QVERIFY(!id.isEmpty());
+        // Leave the real CLI waiting for stdin while the source fixture is built.
+        QProcess concurrentWriter;
+        concurrentWriter.start(QDir(QCoreApplication::applicationDirPath()).filePath("pinloom_cli.exe"),
+                               {"clip.create", "--library", source, "--input", "-"});
+        QVERIFY(concurrentWriter.waitForStarted());
+        const QDir payload(QDir(source).filePath("test payload"));
+        QVERIFY(QDir().mkpath(payload.path()));
+        for (int i = 0; i < 384; ++i) {
+            QFile file(payload.filePath(QString::number(i)));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write(QByteArray(8192,'x')), 8192);
+        }
+        std::unique_ptr<LibrarySessionLock> handedOff;
+        auto migrating = std::async(std::launch::async, [=, &handedOff, ini=settings.fileName()] {
+            QSettings local(ini, QSettings::IniFormat);
+            return prepareAppDataDirectory(local, source, &handedOff);
+        });
+        bool observed = false;
+        bool writerFinished = false;
+        while (migrating.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) {
+            if (QDir(temp.path()).entryList({".target.pinloom-migrating-*"}, QDir::Dirs | QDir::Hidden).isEmpty()) continue;
+            LibrarySessionLock sourceWriter(source), targetWriter(target);
+            observed = !sourceWriter.tryLock() && !targetWriter.tryLock();
+            if (observed) {
+                const QJsonObject write{{"name","During migration"},{"text","must not appear"},{"ifVersion","absent"}};
+                concurrentWriter.write(QJsonDocument(write).toJson(QJsonDocument::Compact));
+                concurrentWriter.closeWriteChannel();
+                writerFinished = concurrentWriter.waitForFinished(5000);
+                break;
+            }
+        }
+        const auto migrated = migrating.get();
+        QVERIFY2(migrated.migrated, qPrintable(migrated.error));
+        QVERIFY(observed);
+        QVERIFY(writerFinished);
+        QCOMPARE(concurrentWriter.exitCode(), 5);
+        const auto refusal = QJsonDocument::fromJson(concurrentWriter.readAllStandardOutput()).object()["error"].toObject();
+        QCOMPARE(refusal["code"].toString(), QStringLiteral("session_busy"));
+        QVERIFY(handedOff);
+        LibrarySessionLock anotherWriter(target);
+        QVERIFY(!anotherWriter.tryLock());
+        handedOff.reset();
+        for (const auto &path : {source, target}) {
+            const auto stored = call(path, "clip.get", {{"id",id}});
+            QCOMPARE(stored["text"].toString(), QStringLiteral("committed before retry"));
+        }
+        qInfo() << "PL-13 source/target locks both held during staging" << source << target << "committed Clip" << id
+                << "concurrent source CLI write" << refusal["code"].toString();
+    }
+
     void filtersSavedClipTagsBeforeTruncation()
     {
         QTemporaryDir temp;
@@ -404,6 +559,10 @@ private slots:
         const auto anchor = copied["anchors"].toArray().first().toObject();
         QCOMPARE(anchor["locatorType"].toString(), QStringLiteral("file.open"));
         QCOMPARE(anchor["targetFile"], copied["location"]);
+        call(library, "inbox.add", {{"path","second.txt"},{"mode","copy"},{"destination","managed"},
+            {"ifVersion",copied["version"]}}, 4);
+        QCOMPARE(lastCode, QStringLiteral("destination_exists"));
+        qInfo() << "PL-14 CLI existing destination" << lastCode;
     }
 };
 QTEST_GUILESS_MAIN(CliContractTest)

@@ -1,9 +1,11 @@
 #include "pinloom/widgets/PinloomSingleInstance.h"
 
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QEventLoop>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPointer>
 #include <QTimer>
 #include <QVariant>
 #include <utility>
@@ -71,9 +73,10 @@ PinloomSingleInstanceStartResult PinloomSingleInstanceGuard::start()
         return result(PinloomSingleInstanceRole::Primary);
     }
 
-    const PinloomSingleInstanceStartResult activation = notifyExistingInstance();
-    if (activation.isSecondary()) {
-        lastError_.clear();
+    bool listenerMissing = false;
+    const auto activation = notifyExistingInstance(listenerMissing);
+    if (!listenerMissing) {
+        lastError_ = activation.error;
         return activation;
     }
 
@@ -117,13 +120,18 @@ PinloomSingleInstanceStartResult PinloomSingleInstanceGuard::listenAsPrimary()
     return result(PinloomSingleInstanceRole::Error, lastError_);
 }
 
-PinloomSingleInstanceStartResult PinloomSingleInstanceGuard::notifyExistingInstance() const
+void PinloomSingleInstanceGuard::setActivationHandler(ActivationHandler handler)
+{
+    activationHandler_ = std::move(handler);
+}
+
+PinloomSingleInstanceStartResult PinloomSingleInstanceGuard::notifyExistingInstance(bool &listenerMissing) const
 {
     QString error;
     if (!sendPinloomSingleInstanceMessage(options_.serverName,
                                           options_.activationMessage,
                                           options_.activationTimeoutMs,
-                                          &error)) {
+                                          &error, &listenerMissing)) {
         return result(PinloomSingleInstanceRole::Error, error);
     }
     return result(PinloomSingleInstanceRole::Secondary, {}, true);
@@ -142,6 +150,7 @@ void PinloomSingleInstanceGuard::handleIncomingActivation()
         });
         connect(socket, &QLocalSocket::disconnected, this, [this, socket]() {
             finishIncomingActivation(socket, true);
+            socket->deleteLater();
         });
         QTimer::singleShot(options_.activationTimeoutMs, socket, [this, socket]() {
             finishIncomingActivation(socket, true);
@@ -151,7 +160,7 @@ void PinloomSingleInstanceGuard::handleIncomingActivation()
 }
 
 void PinloomSingleInstanceGuard::finishIncomingActivation(QLocalSocket *socket,
-                                                           bool allowIncompletePayload)
+                                                           bool expired)
 {
     if (!socket || socket->property("pinloomActivationHandled").toBool()) {
         return;
@@ -160,17 +169,25 @@ void PinloomSingleInstanceGuard::finishIncomingActivation(QLocalSocket *socket,
     QByteArray payload = socket->property("pinloomActivationPayload").toByteArray();
     payload.append(socket->readAll());
     socket->setProperty("pinloomActivationPayload", payload);
-    if (!allowIncompletePayload && !payload.contains('\n')) {
+    if (!payload.contains('\n')) {
+        if (expired) {
+            socket->setProperty("pinloomActivationHandled", true);
+            socket->disconnectFromServer();
+            socket->deleteLater();
+        }
         return;
     }
 
     socket->setProperty("pinloomActivationHandled", true);
-    const QString message = QString::fromUtf8(payload).trimmed();
-    emit activationRequested(message.isEmpty() ? QStringLiteral("activate") : message);
-    socket->write("ok\n");
-    socket->flush();
-    socket->disconnectFromServer();
-    socket->deleteLater();
+    const QString message = QString::fromUtf8(payload.first(payload.indexOf('\n'))).trimmed();
+    const auto finish = [peer = QPointer<QLocalSocket>(socket)](const QString &error) {
+        if (!peer || peer->state() != QLocalSocket::ConnectedState) return;
+        peer->write(error.isEmpty() ? QByteArray("completed\n") : ("error " + error.simplified().toUtf8() + '\n'));
+        peer->flush();
+        peer->disconnectFromServer();
+    };
+    if (activationHandler_) activationHandler_(message.isEmpty() ? QStringLiteral("activate") : message, finish);
+    else finish(QStringLiteral("Pinloom is still starting"));
 }
 
 QString defaultPinloomSingleInstanceServerName()
@@ -187,11 +204,14 @@ QString defaultPinloomSingleInstanceServerName()
 bool sendPinloomSingleInstanceMessage(const QString &serverName,
                                       const QString &message,
                                       int timeoutMs,
-                                      QString *error)
+                                      QString *error, bool *listenerMissing)
 {
+    if (listenerMissing) *listenerMissing = false;
     QLocalSocket socket;
     socket.connectToServer(normalizedServerName(serverName), QIODevice::ReadWrite);
     if (!socket.waitForConnected(timeoutMs)) {
+        if (listenerMissing) *listenerMissing = socket.error() == QLocalSocket::ServerNotFoundError
+            || socket.error() == QLocalSocket::ConnectionRefusedError;
         if (error) {
             const QString socketError = socket.errorString().trimmed();
             *error = socketError.isEmpty() || socketError == QLatin1String("Unknown error")
@@ -221,17 +241,23 @@ bool sendPinloomSingleInstanceMessage(const QString &serverName,
     }
 
     socket.flush();
-    if (QCoreApplication::instance()) {
+    if (!socket.canReadLine() && QCoreApplication::instance()) {
         QEventLoop deliveryLoop;
         QTimer deliveryTimer;
         deliveryTimer.setSingleShot(true);
-        QObject::connect(&socket, &QLocalSocket::readyRead, &deliveryLoop, &QEventLoop::quit);
+        QObject::connect(&socket, &QLocalSocket::readyRead, &deliveryLoop, [&] {
+            if (socket.canReadLine()) deliveryLoop.quit();
+        });
         QObject::connect(&socket, &QLocalSocket::disconnected, &deliveryLoop, &QEventLoop::quit);
         QObject::connect(&deliveryTimer, &QTimer::timeout, &deliveryLoop, &QEventLoop::quit);
         deliveryTimer.start(timeoutMs);
-        deliveryLoop.exec();
-    } else if (socket.bytesToWrite() > 0) {
-        socket.waitForBytesWritten(timeoutMs);
+        if (!socket.canReadLine() && socket.state() == QLocalSocket::ConnectedState)
+            deliveryLoop.exec();
+    } else if (!socket.canReadLine()) {
+        QElapsedTimer timer;
+        timer.start();
+        while (!socket.canReadLine() && timer.elapsed() < timeoutMs
+               && socket.waitForReadyRead(qMax(0, timeoutMs - int(timer.elapsed())))) {}
     }
     if (socket.bytesToWrite() > 0) {
         if (error) {
@@ -243,7 +269,12 @@ bool sendPinloomSingleInstanceMessage(const QString &serverName,
         socket.disconnectFromServer();
         return false;
     }
-    socket.readAll();
+    const auto reply = socket.canReadLine() ? socket.readLine().trimmed() : QByteArray{};
+    if (reply != "completed") {
+        if (error) *error = reply.startsWith("error ") ? QString::fromUtf8(reply.mid(6))
+            : QStringLiteral("Request submitted; the primary Pinloom instance did not confirm completion");
+        return false;
+    }
 
     socket.disconnectFromServer();
     if (error) {

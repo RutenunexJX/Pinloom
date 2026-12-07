@@ -136,18 +136,13 @@ QString normalizedPath(const QString &path)
     return QDir::cleanPath(QFileInfo(path).absoluteFilePath());
 }
 
-bool isRemoteLocation(const QString &location);
-
 QString resourcePathKey(const Resource &resource)
 {
     const QString location = resource.location.trimmed();
     if (location.isEmpty()) {
         return QStringLiteral("resource:%1").arg(resource.id);
     }
-    if (isRemoteLocation(location)) {
-        return QStringLiteral("url:%1").arg(location.toCaseFolded());
-    }
-    return QStringLiteral("path:%1").arg(normalizedPath(location).toCaseFolded());
+    return resourceLocationKey(location);
 }
 
 bool equivalentMergedAnchor(const Anchor &left, const Anchor &right)
@@ -157,8 +152,8 @@ bool equivalentMergedAnchor(const Anchor &left, const Anchor &right)
     }
     return left.name.trimmed().compare(right.name.trimmed(), Qt::CaseInsensitive) == 0
         && left.targetApp.trimmed().compare(right.targetApp.trimmed(), Qt::CaseInsensitive) == 0
-        && left.targetFile.trimmed().compare(right.targetFile.trimmed(), Qt::CaseInsensitive) == 0
-        && left.targetUri.trimmed().compare(right.targetUri.trimmed(), Qt::CaseInsensitive) == 0
+        && resourceLocationKey(left.targetFile) == resourceLocationKey(right.targetFile)
+        && resourceLocationKey(left.targetUri) == resourceLocationKey(right.targetUri)
         && anchorLocatorType(left) == anchorLocatorType(right)
         && left.locatorJson.trimmed() == right.locatorJson.trimmed();
 }

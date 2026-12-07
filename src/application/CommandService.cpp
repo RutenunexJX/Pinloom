@@ -491,10 +491,10 @@ QJsonObject CommandService::dispatch(const QString &method, const QJsonObject &p
         query.requiredTags = strings(p["tags"]);
         QJsonArray items;
         const auto kind = p["kind"].toString("all");
+        if (kind == "files") query.resultKind = SearchResultKind::Files;
+        if (kind == "anchors") query.resultKind = SearchResultKind::Anchors;
         if (kind != "clips") {
             for (const auto &hit : library_.search(query)) {
-                if (kind == "anchors" && !hit.matchedAnchor) continue;
-                if (kind == "files" && hit.matchedAnchor) continue;
                 auto item = QJsonObject{{"kind", hit.matchedAnchor ? "anchor" : "resource"},
                                        {"resourceId", hit.resource.id}, {"title", hit.resource.title},
                                        {"location", hit.resource.location}, {"matchedField", hit.matchedField}};

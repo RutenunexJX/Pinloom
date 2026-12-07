@@ -42,6 +42,7 @@ struct AnchorLibraryFile {
     Resource resource;
     ResourceUsage usage;
     QList<AnchorLibraryAnchor> anchors;
+    QString rowKey;
 };
 
 struct AnchorLibraryWindowOptions {

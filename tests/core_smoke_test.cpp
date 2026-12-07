@@ -32,6 +32,7 @@
 #include <QTimeZone>
 #include <optional>
 #include <memory>
+#include "case_sensitive_directory.h"
 
 using namespace Pinloom;
 
@@ -70,6 +71,7 @@ private slots:
     void recognizesPowerPointTargetAppAliases();
     void ranksAnchorLocatorMatchesByNameAliasTagAndMetadata();
     void validatesInboxFileRequests();
+    void resourceGroupingRespectsLocationIdentity();
     void savesInboxFilesByStablePathAndSearchesMetadata();
     void archivesInboxFilesAndTagsFolders();
     void softDeletesAndRestoresAnchorsInSearch();
@@ -1083,6 +1085,75 @@ void CoreSmokeTest::ranksAnchorLocatorMatchesByNameAliasTagAndMetadata()
     QCOMPARE(results.at(3).matchedField, QStringLiteral("anchor_metadata"));
     QCOMPARE(results.at(4).resource.id, coldMetadataResource.id);
     QCOMPARE(results.at(4).matchedField, QStringLiteral("anchor_metadata"));
+}
+
+void CoreSmokeTest::resourceGroupingRespectsLocationIdentity()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    dir.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
+    InMemoryLibraryRepository repository;
+    AnchorLibraryManagementService service(repository);
+    Resource a, b;
+    a.id = a.title = "A";
+    b.id = b.title = "B";
+    a.kind = b.kind = ResourceKind::Url;
+    a.location = "https://EXAMPLE.org/Spec?q=Key";
+    QVERIFY(repository.upsertResource(a));
+    for (const auto &different : {QStringLiteral("https://example.org/spec?q=Key"),QStringLiteral("https://example.org/Spec?q=key")}) {
+        b.location = different;
+        QVERIFY(repository.upsertResource(b));
+        QVERIFY(!service.mergeResources(a.id, {b.id}).success);
+        QVERIFY(!repository.findResource(b.id)->deleted);
+    }
+    b.location = "HTTPS://example.ORG/Spec?q=Key";
+    QVERIFY(repository.upsertResource(b));
+    QVERIFY(service.mergeResources(a.id, {b.id}).success);
+    const QString folder = dir.filePath("case-test");
+    QVERIFY(QDir().mkpath(folder));
+    quint32 caseFlagError = 0;
+#ifdef Q_OS_WIN
+    caseFlagError = PinloomTest::setDirectoryCaseSensitivity(folder, true);
+    if (caseFlagError)
+        QSKIP(qPrintable(QStringLiteral("NTFS case-sensitive directory unavailable (Windows error %1)").arg(caseFlagError)));
+#endif
+    QFile upper(QDir(folder).filePath("Spec.pdf")), lower(QDir(folder).filePath("spec.pdf"));
+    QVERIFY(upper.open(QIODevice::NewOnly | QIODevice::WriteOnly));
+    QCOMPARE(upper.write("A"), 1);
+    upper.close();
+#ifndef Q_OS_WIN
+    if (lower.exists()) QSKIP("This filesystem does not distinguish case-only names");
+#endif
+    QVERIFY2(lower.open(QIODevice::NewOnly | QIODevice::WriteOnly), qPrintable(lower.errorString()));
+    QCOMPARE(lower.write("B"), 1);
+    lower.close();
+    a.kind = b.kind = ResourceKind::Pdf;
+    a.location = upper.fileName();
+    b.location = lower.fileName();
+    a.aliases.clear();
+    b.deleted = false;
+    QVERIFY(repository.upsertResource(a) && repository.upsertResource(b));
+    const auto upperKey = resourceLocationKey(a.location);
+    const auto lowerKey = resourceLocationKey(b.location);
+    QVERIFY(upperKey != lowerKey);
+    QCOMPARE(service.inspectIntegrity().duplicateResourceCount, 0);
+    QVERIFY(!service.mergeResources(a.id, {b.id}).success);
+    QVERIFY(!repository.findResource(a.id)->deleted && !repository.findResource(b.id)->deleted);
+    QVERIFY(upper.open(QIODevice::ReadOnly) && lower.open(QIODevice::ReadOnly));
+    QCOMPARE(upper.readAll(), QByteArray("A"));
+    QCOMPARE(lower.readAll(), QByteArray("B"));
+    QFile separate(QDir(folder).filePath("different.pdf"));
+    QVERIFY(separate.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+    separate.write("A");
+    separate.close();
+    b.location = separate.fileName();
+    QVERIFY(repository.upsertResource(a) && repository.upsertResource(b));
+    QVERIFY(resourceLocationKey(a.location) != resourceLocationKey(b.location));
+    QVERIFY(!service.mergeResources(a.id, {b.id}).success);
+    QVERIFY(resourceLocationKey(dir.filePath("Missing.pdf")) != resourceLocationKey(dir.filePath("missing.pdf")));
+    qInfo() << "PL-12 URL path/query variants kept; scheme and host aliases merged. Native pair" << folder
+            << "distinct case-only files created" << true << "directory case flag error" << caseFlagError
+            << "Spec.pdf" << upperKey << "spec.pdf" << lowerKey << "duplicate groups" << 0;
 }
 
 void CoreSmokeTest::validatesInboxFileRequests()

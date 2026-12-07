@@ -13,6 +13,7 @@
 #include <QJsonParseError>
 #include <QSaveFile>
 #include <QSet>
+#include <QUuid>
 #include <algorithm>
 #include <utility>
 
@@ -405,12 +406,10 @@ AnchorLibraryOperationResult AnchorLibraryArchiveService::restoreDatabase(const 
         return failedArchiveResult(QStringLiteral("Database restore requires the SQLite repository"));
     }
     const QString backupDirectory = safetyBackupDirectory(*sqlite);
-    const AnchorLibraryOperationResult safetyBackup = createAutomaticBackup(backupDirectory, 10);
-    if (!safetyBackup.success) {
-        return failedArchiveResult(QStringLiteral("Restore canceled because the safety backup failed: %1")
-                                       .arg(safetyBackup.message));
-    }
-    if (!sqlite->restoreDatabase(filePath)) {
+    if (!sqlite->restoreDatabase(filePath, [&] {
+            const auto safety = createAutomaticBackup(backupDirectory, 10, filePath);
+            return safety.success ? QString() : QStringLiteral("Restore canceled because the safety backup failed: %1").arg(safety.message);
+        })) {
         return failedArchiveResult(sqlite->lastError());
     }
     return {true, 1, 0, QStringLiteral("Restored the SQLite database")};
@@ -418,7 +417,7 @@ AnchorLibraryOperationResult AnchorLibraryArchiveService::restoreDatabase(const 
 
 AnchorLibraryOperationResult AnchorLibraryArchiveService::createAutomaticBackup(
     const QString &directoryPath,
-    int retainedBackupCount) const
+    int retainedBackupCount, const QString &protectedBackup) const
 {
     if (directoryPath.trimmed().isEmpty()) {
         return failedArchiveResult(QStringLiteral("Automatic backup directory is required"));
@@ -437,8 +436,10 @@ AnchorLibraryOperationResult AnchorLibraryArchiveService::createAutomaticBackup(
                                                     QDir::Files,
                                                     QDir::Time);
     const int retained = std::max(1, retainedBackupCount);
-    for (int index = retained; index < backups.size(); ++index) {
-        QFile::remove(backups.at(index).absoluteFilePath());
+    int excess = int(backups.size()) - retained;
+    for (auto it = backups.crbegin(); it != backups.crend() && excess > 0; ++it) {
+        if (*it == QFileInfo(backupPath) || (!protectedBackup.isEmpty() && *it == QFileInfo(protectedBackup))) continue;
+        if (QFile::remove(it->absoluteFilePath())) --excess;
     }
     return {true, 1, 0, QStringLiteral("Created automatic SQLite backup")};
 }
@@ -448,9 +449,10 @@ QString AnchorLibraryArchiveService::automaticBackupPath(const QString &director
 {
     QDir directory(directoryPath);
     return directory.filePath(
-        QStringLiteral("%1-%2.sqlite3")
+        QStringLiteral("%1-%2-%3.sqlite3")
             .arg(prefix,
-                 QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz"))));
+                 QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss-zzz")),
+                 QUuid::createUuid().toString(QUuid::Id128)));
 }
 
 QString AnchorLibraryArchiveService::safetyBackupDirectory(

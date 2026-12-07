@@ -2,6 +2,7 @@
 #include "pinloom/application/CommandService.h"
 #include "pinloom/core/AnchorLocator.h"
 #include "pinloom/core/AnchorTarget.h"
+#include "pinloom/core/PdfAnnotatedCopy.h"
 #include "pinloom/core/SqliteLibraryRepository.h"
 #include "pinloom/core/SumatraPdfCommand.h"
 
@@ -46,7 +47,7 @@ QJsonObject resolveDeskGridPdfTarget(const QJsonObject &parameters, const QStrin
         position.insert("anchorId", record->anchor.id);
         position.insert("resourceId", record->resourceId);
         const auto target = resolveAnchorTarget(record->anchor, {}, record->location);
-        if (target.conflictingExplicitTargets || QFileInfo(target.value) != pdf)
+        if (target.conflictingExplicitTargets || resourceLocationKey(target.value) != resourceLocationKey(path))
             return commandError("target_mismatch", "This anchor belongs to a different PDF.", 3);
         const auto stored = anchorLocatorObject(record->anchor);
         bool validPage = false;
@@ -60,11 +61,13 @@ QJsonObject resolveDeskGridPdfTarget(const QJsonObject &parameters, const QStrin
         const bool region = text || type == "sumatrapdf.rect" || type == "pdf.region";
         if (!region && type != "sumatrapdf.page" && type != "pdf.page")
             return commandError("invalid_locator", "This node requires a PDF page or selection anchor.", 3);
-        const auto doc = stored.value("document").toObject();
-        if ((region && stored.value("version").toInt() == 3) || doc.contains("size") || doc.contains("modifiedMilliseconds")) {
-            if (doc.value("size") != size || doc.value("modifiedMilliseconds") != modified
-                || (!doc.value("identity").toString().isEmpty() && QFileInfo(doc.value("identity").toString()) != pdf))
+        auto doc = stored.value("document").toObject();
+        if ((region && stored.value("version").toInt() == 3) || doc.contains("sha256")
+            || doc.contains("size") || doc.contains("modifiedMilliseconds")) {
+            if (!verifyPdfLocatorDocument(path, doc).isEmpty()
+                || (!doc.value("identity").toString().isEmpty() && resourceLocationKey(doc.value("identity").toString()) != resourceLocationKey(path)))
                 return commandError("target_changed", "The PDF has changed since capture. Recapture the anchor.", 3);
+            position.insert("documentModifiedMs", doc.value("modifiedMilliseconds"));
         }
         position.insert("page", located.command.page);
         if (located.command.zoom > 0) position.insert("zoom", located.command.zoom);

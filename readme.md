@@ -1,5 +1,12 @@
 # Pinloom
 
+Pinloom 0.4.30 preserves the selected backup during restore and protects offline
+Saved Clip edits during migration. Inbox reports copy conflicts and the surviving
+file path after a failed move. The Anchor Library distinguishes case-sensitive
+files, PDF region anchors check the recorded document fingerprint, and search
+handles result-type limits and partial words across line breaks. A second
+Pinloom instance now reports the outcome of the requested activation.
+
 Pinloom 0.4.29 updates the Anchor Library and Command window. File and anchor selections survive navigation to Trash, pending edits can be saved together, and the preview stays open when the selected anchor is refreshed or renamed. Command opens with a single full-width search field.
 
 Pinloom 0.4.28 speeds up opening and filtering large Anchor Libraries, selecting

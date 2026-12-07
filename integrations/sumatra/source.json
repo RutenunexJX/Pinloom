@@ -8,7 +8,7 @@
   "branch": "codex/pinloom-native-capture",
   "protocol": "pinloom-reader/v1",
   "profileProtocol": "pinloom-reader/v2",
-  "pairedPinloomVersion": "0.4.29",
+  "pairedPinloomVersion": "0.4.30",
   "patchSha256": "dc5baff6886da51b315418e8d28b3bd29cff168f982c49f73d17488ad9cae36c",
   "updatePolicy": "paired-pinloom-package-only",
   "toolchain": {

@@ -425,6 +425,11 @@ bool SqliteClipRepository::migrateLegacySavedClips(const QSettings &settings)
         const auto cached = findClip(id);
         if (!lastError_.isEmpty()) return false;
         if (cached && cached->state == ClipState::Temporary) continue;
+        if (it->forgotten && cached && edits.fields != 0) {
+            // A legacy tombstone cannot discard edits made while the archive was offline.
+            if (!protectLocalClipId(id)) return false;
+            continue;
+        }
         if (it->forgotten) forgotten.append(id);
         else imports.append(mergedClip(id, *it, cached, edits));
 

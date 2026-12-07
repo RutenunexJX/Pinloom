@@ -389,6 +389,7 @@ private slots:
     void savedClipContentCaptureIsIgnoredAsDuplicate();
     void sqliteSearchesSavedClipAfterRepositoryRestart();
     void legacyNotesUpgradeOfflineAndRetry();
+    void allFieldsFindsPartialWordsAcrossLineBreaks();
     void persistentClipServiceRejectsStaleEdits();
     void clipboardServiceCapturesTextIntoRepository();
     void clipboardServiceUsesDynamicForegroundSource();
@@ -1880,6 +1881,7 @@ void ClipTest::sqliteSearchesSavedClipAfterRepositoryRestart()
 void ClipTest::legacyNotesUpgradeOfflineAndRetry()
 {
     QTemporaryDir dir;
+    dir.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
     QVERIFY(dir.isValid());
     const QString databasePath = dir.filePath("clips.db");
     const QString vault = dir.filePath("disconnected");
@@ -1888,7 +1890,7 @@ void ClipTest::legacyNotesUpgradeOfflineAndRetry()
     settings.setValue("obsidian/vaultPath", vault);
     settings.setValue("obsidian/archiveDirectory", "custom/clips");
     const QDateTime old = QDateTime::fromString("2017-02-01T00:00:00.000Z", Qt::ISODateWithMs);
-    const QStringList ids{"updated", "local-edit", "purged", "trash", "forgotten", "missing", "cache-newer", "metadata-edit"};
+    const QStringList ids{"updated", "local-edit", "purged", "trash", "forgotten", "missing", "cache-newer", "metadata-edit", "edited-forgotten"};
     {
         SqliteClipRepository seed;
         QVERIFY(seed.open(databasePath));
@@ -1934,6 +1936,10 @@ void ClipTest::legacyNotesUpgradeOfflineAndRetry()
         auto edited = *local.findClip("local-edit");
         edited.text = "new local text\nsecond line";
         QVERIFY(local.saveClip(edited));
+        auto editedForgotten = *local.findClip("edited-forgotten");
+        editedForgotten.text = "kept offline body";
+        editedForgotten.tags = {"offline-tag"};
+        QVERIFY(local.saveClip(editedForgotten));
         auto metadata = *local.findClip("metadata-edit");
         metadata.tags = {"local-tag"};
         QVERIFY(local.saveClip(metadata));
@@ -1960,6 +1966,7 @@ void ClipTest::legacyNotesUpgradeOfflineAndRetry()
     QVERIFY(writeNote("purged", {}, "must not reappear"));
     QVERIFY(writeNote("forgotten", "pinloom_state: forgotten\n", {}));
     QVERIFY(writeNote("forgotten-only", "pinloom_state: forgotten\n", {}));
+    QVERIFY(writeNote("edited-forgotten", "pinloom_state: forgotten\n", {}));
     QVERIFY(writeNote("trash", {}, "revised Trash body"));
     QVERIFY(writeNote("remote-only", "pinloom_state: deleted\n", "remote Trash body"));
     QVERIFY(writeNote("cache-newer", {}, "older note body"));
@@ -1999,7 +2006,7 @@ void ClipTest::legacyNotesUpgradeOfflineAndRetry()
         const auto hits = ClipSearchService(retry).search("unique second line");
         QCOMPARE(hits.size(), 1);
         QCOMPARE(hits.first().clipId, updated.id);
-        QCOMPARE(retry.clips().size(), 7);
+        QCOMPARE(retry.clips().size(), 8);
     }
     QVERIFY(writeNote("missing", {}, "delayed note body"));
     {
@@ -2014,10 +2021,41 @@ void ClipTest::legacyNotesUpgradeOfflineAndRetry()
     QVERIFY(restarted.open(databasePath));
     QVERIFY(restarted.initialize());
     QVERIFY(restarted.migrateLegacySavedClips(settings));
-    QCOMPARE(restarted.clips().size(), 7);
+    QCOMPARE(restarted.clips().size(), 8);
+    const auto protectedClip = restarted.findClip("edited-forgotten");
+    QVERIFY(protectedClip && protectedClip->state == ClipState::Saved);
+    QCOMPARE(protectedClip->text, QStringLiteral("kept offline body"));
+    QCOMPARE(protectedClip->tags, QStringList{"offline-tag"});
+    QVERIFY(!restarted.findClip("forgotten") && !restarted.findClip("purged"));
+    qInfo() << "PL-11" << databasePath << protectedClip->id << protectedClip->text << protectedClip->tags
+            << "unedited forgotten and locally purged IDs absent";
     QVERIFY(!restarted.findClip("post-migration"));
     QCOMPARE(readClipTestFile(updatedPath), updatedNote);
 }
+void ClipTest::allFieldsFindsPartialWordsAcrossLineBreaks()
+{
+    QTemporaryDir dir;
+    dir.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
+    SqliteClipRepository repository;
+    const auto db = dir.filePath("clips.sqlite3");
+    QVERIFY(repository.open(db) && repository.initialize());
+    const QStringList bodies{"alpha beta", "ALPHA\r\n\tbeta", "alpha\u2003beta", "alpha\nextra beta"};
+    for (int i = 0; i < bodies.size(); ++i) {
+        Clip clip;
+        clip.id = clip.name = QStringLiteral("body-%1").arg(i);
+        clip.state = ClipState::Saved;
+        clip.text = QString(700, 'x') + ' ' + bodies[i];
+        clip.preview = QStringLiteral("unrelated preview");
+        QVERIFY(repository.upsertPersistentClip(clip));
+    }
+    const auto results = ClipSearchService(repository).search("pha be");
+    QStringList ids;
+    for (const auto &result : results) ids.append(result.clipId);
+    ids.sort();
+    QCOMPARE(ids, (QStringList{"body-0","body-1","body-2"}));
+    qInfo() << "PL-19" << db << "pha be:" << ids;
+}
+
 void ClipTest::persistentClipServiceRejectsStaleEdits()
 {
     QTemporaryDir dir;

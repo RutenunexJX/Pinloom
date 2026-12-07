@@ -388,7 +388,7 @@ QList<SearchResult> InMemoryLibraryRepository::search(const SearchQuery &query) 
         if (!query.deletedOnly && !query.includeDeleted && resource.deleted) {
             continue;
         }
-        const bool includeResourceResult = !query.deletedOnly || resource.deleted;
+        const bool includeResourceResult = query.resultKind != SearchResultKind::Anchors && (!query.deletedOnly || resource.deleted);
 
         bool tagMatched = true;
         for (const QString &requiredTag : query.requiredTags) {
@@ -450,7 +450,7 @@ QList<SearchResult> InMemoryLibraryRepository::search(const SearchQuery &query) 
             results.append(result);
         }
 
-        if (!needle.isEmpty() || query.deletedOnly) {
+        if (query.resultKind == SearchResultKind::Anchors || (query.resultKind != SearchResultKind::Files && (!needle.isEmpty() || query.deletedOnly))) {
             for (const Anchor &anchor : resource.anchors) {
                 if (query.deletedOnly) {
                     if (resource.deleted || !anchor.deleted) continue;

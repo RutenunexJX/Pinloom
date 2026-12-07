@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QString>
+#include <functional>
 
 class QLocalServer;
 class QLocalSocket;
@@ -34,6 +35,8 @@ class PinloomSingleInstanceGuard final : public QObject {
     Q_OBJECT
 
 public:
+    using ActivationCompletion = std::function<void(const QString &error)>;
+    using ActivationHandler = std::function<void(const QString &message, ActivationCompletion)>;
     explicit PinloomSingleInstanceGuard(PinloomSingleInstanceOptions options, QObject *parent = nullptr);
     ~PinloomSingleInstanceGuard() override;
 
@@ -42,25 +45,25 @@ public:
     QString serverName() const;
     QString lastError() const;
 
-signals:
-    void activationRequested(const QString &message);
+    void setActivationHandler(ActivationHandler handler);
 
 private:
     PinloomSingleInstanceStartResult listenAsPrimary();
-    PinloomSingleInstanceStartResult notifyExistingInstance() const;
+    PinloomSingleInstanceStartResult notifyExistingInstance(bool &listenerMissing) const;
     void handleIncomingActivation();
-    void finishIncomingActivation(QLocalSocket *socket, bool allowIncompletePayload);
+    void finishIncomingActivation(QLocalSocket *socket, bool expired);
 
     PinloomSingleInstanceOptions options_;
     QLocalServer *server_ = nullptr;
     QString lastError_;
     bool primary_ = false;
+    ActivationHandler activationHandler_;
 };
 
 QString defaultPinloomSingleInstanceServerName();
 bool sendPinloomSingleInstanceMessage(const QString &serverName,
                                       const QString &message,
                                       int timeoutMs = 300,
-                                      QString *error = nullptr);
+                                      QString *error = nullptr, bool *listenerMissing = nullptr);
 
 } // namespace Pinloom

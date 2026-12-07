@@ -190,7 +190,7 @@ int main(int argc, char *argv[])
     Pinloom::PinloomSingleInstanceOptions instanceOptions;
     instanceOptions.serverName = Pinloom::defaultPinloomSingleInstanceServerName();
     if (explicitLibrary) instanceOptions.serverName = Pinloom::libraryCommandEndpoint(requestedLibrary) + "-instance";
-    instanceOptions.activationTimeoutMs = 300;
+    instanceOptions.activationTimeoutMs = startupDeepLink.isEmpty() ? 300 : 21000;
     instanceOptions.activationMessage = !startupDeepLink.isEmpty()
         ? startupDeepLink
         : (startHidden ? QStringLiteral("resident")
@@ -201,10 +201,9 @@ int main(int argc, char *argv[])
         return 0;
     }
     if (!instanceStart.succeeded()) {
-        Pinloom::Ui::warning(nullptr,
-                             QStringLiteral("Pinloom"),
-                             QStringLiteral("Pinloom could not start its single-instance listener:\n%1")
-                                 .arg(instanceStart.error));
+        qWarning().noquote() << instanceStart.error;
+        if (!startHidden) Pinloom::Ui::warning(nullptr, QStringLiteral("Pinloom"), instanceStart.error);
+        return 5;
     }
 
     QString defaultAppDataPath = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
@@ -220,9 +219,10 @@ int main(int argc, char *argv[])
     if (useProfileSettings) profileSettings = std::make_unique<QSettings>(
         QDir(requestedLibrary).filePath("profile.ini"), QSettings::IniFormat);
     QSettings &appSettingsStore = profileSettings ? *profileSettings : nativeSettings;
+    std::unique_ptr<Pinloom::LibrarySessionLock> librarySessionLock;
     const Pinloom::AppDataDirectoryResult dataDirectoryResult = explicitLibrary
         ? Pinloom::AppDataDirectoryResult{requestedLibrary, false, true, {}}
-        : Pinloom::prepareAppDataDirectory(appSettingsStore, defaultAppDataPath);
+        : Pinloom::prepareAppDataDirectory(appSettingsStore, defaultAppDataPath, &librarySessionLock);
     const QString appDataPath = dataDirectoryResult.directory;
     if (appDataPath.trimmed().isEmpty()) {
         Pinloom::Ui::critical(nullptr,
@@ -236,10 +236,12 @@ int main(int argc, char *argv[])
         Pinloom::Ui::critical(nullptr, QStringLiteral("Pinloom"), QStringLiteral("Unable to create app data directory."));
         return 1;
     }
-    Pinloom::LibrarySessionLock librarySessionLock(appDataPath);
-    if (!librarySessionLock.tryLock()) {
-        qCritical() << "The selected library is already owned by another Pinloom process";
-        return 5;
+    if (!librarySessionLock) {
+        librarySessionLock = std::make_unique<Pinloom::LibrarySessionLock>(appDataPath);
+        if (!librarySessionLock->tryLock()) {
+            qCritical() << "The selected library is already owned by another Pinloom process";
+            return 5;
+        }
     }
     if (!dataDirectoryResult.error.trimmed().isEmpty()) {
         Pinloom::Ui::warning(nullptr,
@@ -2332,12 +2334,13 @@ int main(int argc, char *argv[])
         return resolveHostDocument(identity);
     };
     hostCallbacks.open = openHostIdentity;
-    hostCallbacks.openAsync = [resolveHostDocument, openHostIdentity, activateOpenTarget, &openService, &app](
+    const auto openIdentityAsync = [resolveHostDocument, openHostIdentity, activateOpenTarget, &openService, &app](
         const Pinloom::PinloomHostIdentity &identity, Pinloom::PinloomHostBridgeCallbacks::OpenCompletion completed) {
         const auto document = resolveHostDocument(identity);
         auto target = document ? Pinloom::openTargetFromEntry(document->entry) : Pinloom::PinloomOpenTarget{};
-        const bool nativePdf = target.anchor && target.anchor->locatorType == QStringLiteral("sumatrapdf.rect")
-            && QJsonDocument::fromJson(target.anchor->locatorJson.toUtf8()).object().value(QStringLiteral("version")).toInt() == 3;
+        const auto locator = target.anchor ? Pinloom::anchorLocatorObject(*target.anchor) : QJsonObject{};
+        const bool nativePdf = locator["provenance"].toObject()["adapter"] == "sumatra-pinloom/v1"
+            || (target.anchor && target.anchor->locatorType == QStringLiteral("sumatrapdf.rect") && locator["version"].toInt() == 3);
         if (!nativePdf || !document || document->entry.deleted) {
             QString status;
             const bool opened = openHostIdentity(identity, &status);
@@ -2362,6 +2365,7 @@ int main(int argc, char *argv[])
         QString status;
         if (!activateOpenTarget(target, &status)) finish(false, false, status);
     };
+    hostCallbacks.openAsync = openIdentityAsync;
     hostCallbacks.createSourceAnchor =
         [&repository](const Pinloom::PinloomSourceAnchorRequest &request,
                       QString *status) {
@@ -2504,10 +2508,11 @@ int main(int argc, char *argv[])
          &clipQuickPicker,
          &activeClipInsertionWindow,
          &pendingClipInsertionTarget,
-         &openHostIdentity](const QString &message) {
+         &openIdentityAsync](const QString &message, Pinloom::PinloomSingleInstanceGuard::ActivationCompletion complete) {
         const QString trimmedMessage = message.trimmed();
         if (trimmedMessage.compare(QStringLiteral("resident"),
                                    Qt::CaseInsensitive) == 0) {
+            complete({});
             return;
         }
 
@@ -2520,39 +2525,34 @@ int main(int argc, char *argv[])
                                        Qt::CaseInsensitive) == 0) {
             const std::optional<Pinloom::PinloomHostIdentity> identity =
                 Pinloom::pinloomHostIdentityFromUri(candidate);
-            QString status;
-            const bool opened = identity.has_value()
-                && openHostIdentity(identity.value(), &status);
-            if (!identity.has_value()) {
-                status = QStringLiteral("Invalid Pinloom deep link: %1")
-                             .arg(trimmedMessage);
-            }
-            if (status.trimmed().isEmpty()) {
-                status = opened
-                    ? QStringLiteral("Opened Pinloom deep link")
-                    : QStringLiteral("Unable to open Pinloom deep link");
-            }
-            window.statusBar()->showMessage(status, 8000);
-            Pinloom::Ui::showNotice(&window, status);
-            if (!opened) {
-                window.setRecentError(QStringLiteral("Deep link failed"), status);
-                commandPanel->openCommandSearch();
-                Pinloom::showCommandPanelForHotkey(window, *commandPanel);
-            }
+            const auto finished = [&window, commandPanel, complete](bool opened, bool, QString status) {
+                if (status.trimmed().isEmpty()) {
+                    status = opened ? QStringLiteral("Opened Pinloom deep link")
+                                    : QStringLiteral("Unable to open Pinloom deep link");
+                }
+                window.statusBar()->showMessage(status, 8000);
+                Pinloom::Ui::showNotice(&window, status);
+                if (!opened) {
+                    window.setRecentError(QStringLiteral("Deep link failed"), status);
+                    commandPanel->openCommandSearch();
+                    Pinloom::showCommandPanelForHotkey(window, *commandPanel);
+                }
+                complete(opened ? QString() : status);
+            };
+            if (identity) openIdentityAsync(*identity, finished);
+            else finished(false, false, QStringLiteral("Invalid Pinloom deep link: %1").arg(trimmedMessage));
             return;
         }
 
         commandPanel->openCommandSearch();
         Pinloom::showCommandPanelForHotkey(window, *commandPanel);
+        complete({});
     };
-    QObject::connect(&instanceGuard,
-                     &Pinloom::PinloomSingleInstanceGuard::activationRequested,
-                     &app,
-                     handleInstanceActivation);
+    instanceGuard.setActivationHandler(handleInstanceActivation);
     if (!startupDeepLink.isEmpty()) {
         QTimer::singleShot(0, &app,
                            [handleInstanceActivation, startupDeepLink]() {
-                               handleInstanceActivation(startupDeepLink);
+                               handleInstanceActivation(startupDeepLink, [](const QString &) {});
                            });
     }
 

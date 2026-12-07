@@ -38,6 +38,8 @@ private slots:
     void preservesContentAcrossPointReadsAndLifecycleChanges();
     void persistsAndSearchesAnchorLocatorFields();
     void persistsAndSearchesInboxFiles();
+    void inboxCopyVerifiesExistingBytes();
+    void restoreOldestAutomaticBackup();
     void cleansUnmarkedAnchorShellsWithoutDeletingFilesOrRetainedFolders();
     void ranksAnchorAndFilenameMatchesBeforePathNoise();
     void ranksExactMatchesWithinMatchType();
@@ -1399,6 +1401,83 @@ void SqliteRepositoryTest::replacesBatchedSearchRowsAtomically()
     QCOMPARE(matches("finalcontent"), 1);
     QCOMPARE(matches("unaffectedcontent"), 1);
     QCOMPARE(repository.findResource(first.id)->content, first.content);
+}
+
+void SqliteRepositoryTest::inboxCopyVerifiesExistingBytes()
+{
+    QTemporaryDir dir;
+    dir.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
+    SqliteLibraryRepository repository;
+    QVERIFY(repository.open(dir.filePath("library.sqlite3")) && repository.initialize());
+    QFile source(dir.filePath("source.txt"));
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    QCOMPARE(source.write("first!"), 6);
+    source.close();
+    InboxFileSaveRequest request;
+    request.filePath = source.fileName();
+    request.mode = InboxFileArchiveMode::Copy;
+    request.managedLibraryDirectory = dir.filePath("managed");
+    request.name = "original";
+    auto original = saveInboxFile(repository, request);
+    QVERIFY2(original.success(), qPrintable(original.status));
+    request.name = "same bytes accepted";
+    QVERIFY(saveInboxFile(repository, request).success());
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    QCOMPARE(source.write("second"), 6);
+    source.close();
+    request.name = "must not commit";
+    const auto conflict = saveInboxFile(repository, request);
+    QVERIFY(!conflict.success());
+    QCOMPARE(conflict.filePath, original.filePath);
+    QVERIFY(conflict.status.contains("contents differ"));
+    QCOMPARE(repository.findResource(original.resourceId)->title, QStringLiteral("same bytes accepted"));
+    QFile stored(original.filePath);
+    QVERIFY(stored.open(QIODevice::ReadOnly) && source.open(QIODevice::ReadOnly));
+    const auto left = source.readAll(), right = stored.readAll();
+    QCOMPARE(left, QByteArray("second"));
+    QCOMPARE(right, QByteArray("first!"));
+    qInfo() << "PL-14 source" << source.fileName() << left << "managed" << stored.fileName() << right << conflict.status;
+}
+
+void SqliteRepositoryTest::restoreOldestAutomaticBackup()
+{
+    QTemporaryDir dir;
+    dir.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
+    SqliteLibraryRepository repository;
+    QVERIFY(repository.open(dir.filePath("library.sqlite3")) && repository.initialize());
+    const QString backupDir = dir.filePath("backups");
+    AnchorLibraryArchiveService archive(repository, backupDir);
+    Resource item;
+    item.id = "selected-record";
+    item.kind = ResourceKind::File;
+    item.location = dir.filePath("record.txt");
+    for (int i = 0; i < 10; ++i) {
+        item.title = QStringLiteral("snapshot-%1").arg(i);
+        QVERIFY2(repository.upsertResource(item), qPrintable(repository.lastError()));
+        const QString path = QDir(backupDir).filePath(QString("pinloom-auto-%1.sqlite3").arg(i));
+        QVERIFY(archive.backupDatabase(path).success);
+        QFile file(path);
+        QVERIFY(file.open(QIODevice::ReadWrite));
+        QVERIFY(file.setFileTime(QDateTime::currentDateTimeUtc().addDays(i-20), QFileDevice::FileModificationTime));
+    }
+    const QString oldest = QDir(backupDir).filePath("pinloom-auto-0.sqlite3");
+    item.title = "before restore";
+    QVERIFY(repository.upsertResource(item));
+    QFile invalid(dir.filePath("invalid.sqlite3"));
+    QVERIFY(invalid.open(QIODevice::WriteOnly));
+    invalid.write("invalid database");
+    invalid.close();
+    const auto before = QDir(backupDir).entryList(QDir::Files);
+    QVERIFY(!archive.restoreDatabase(invalid.fileName()).success);
+    QCOMPARE(QDir(backupDir).entryList(QDir::Files), before);
+    QCOMPARE(repository.findResource(item.id)->title, item.title);
+    const auto restored = archive.restoreDatabase(oldest);
+    QVERIFY2(restored.success, qPrintable(restored.message));
+    QVERIFY(QFileInfo::exists(oldest));
+    QCOMPARE(repository.findResource(item.id)->title, QStringLiteral("snapshot-0"));
+    QCOMPARE(QDir(backupDir).entryList({"pinloom-auto-*.sqlite3"}, QDir::Files).size(), 10);
+    QVERIFY(!QFileInfo::exists(QDir(backupDir).filePath("pinloom-auto-1.sqlite3")));
+    qInfo() << "PL-10 selected" << oldest << "restored" << repository.databasePath() << repository.findResource(item.id)->title;
 }
 
 void SqliteRepositoryTest::backsUpRestoresAndImportsAnchorLibraryData()

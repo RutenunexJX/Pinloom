@@ -10,6 +10,9 @@
 #include "pinloom/core/SqliteLibraryRepository.h"
 #include "pinloom/core/AppDataDirectory.h"
 #include "pinloom/core/AnchorLocator.h"
+#include "pinloom/core/AnchorTarget.h"
+#include "pinloom/core/InboxFileCapture.h"
+#include "case_sensitive_directory.h"
 #include "pinloom/core/SumatraPdfForegroundCapture.h"
 #include "pinloom/core/TextSelectionCapture.h"
 #include "pinloom/core/Version.h"
@@ -62,7 +65,10 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
+#include <QLocalServer>
+#include <QLocalSocket>
 #include "pinloom/widgets/PinloomItemViews.h"
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMainWindow>
@@ -134,6 +140,7 @@ private slots:
     void anchorLibraryWindowShowsMetadataOnlyInboxFiles();
     void anchorLibraryClearsAnchorlessFileMetadataFromContextMenu();
     void anchorLibrarySelectsExactGroupedResourceIds();
+    void anchorLibraryGroupsNativeCaseVariantsAndAliases();
     void anchorLibraryConfirmationDefaultsToCancelAndUsesEla();
     void anchorLibraryAutomaticPdfPreviewIsQuiet();
     void singleInstanceGuardActivatesPrimaryFromSecondLaunch();
@@ -162,6 +169,7 @@ private slots:
     void commandPanelAnchorLibraryUsesOrderedSubsequenceCommands();
     void commandPanelInboxRootCommandShowsCandidates();
     void commandPanelInboxNewCommandSavesPendingFile();
+    void commandPanelInboxCopyReportsContentConflict();
     void inboxCommandSavesAndOpensWholeFileAnchors_data();
     void inboxCommandSavesAndOpensWholeFileAnchors();
     void commandPanelInboxNewReportsMissingPendingAndExplorerSelection();
@@ -2628,6 +2636,10 @@ void WidgetSmokeTest::anchorLibrarySelectsExactGroupedResourceIds()
     AnchorLibraryFile first;
     first.resource.id = "Case";
     first.resource.location = dir.filePath("grouped.pdf");
+    QFile backing(first.resource.location);
+    QVERIFY(backing.open(QIODevice::WriteOnly));
+    backing.write("original");
+    backing.close();
     first.resource.tags = {"marked"};
     auto second = first;
     second.resource.id = "case";
@@ -2636,13 +2648,186 @@ void WidgetSmokeTest::anchorLibrarySelectsExactGroupedResourceIds()
     point.name = "Point";
     second.anchors.append({second.resource.id, point});
     AnchorLibraryWindowOptions options;
-    options.filesProvider = [=] { return QList<AnchorLibraryFile>{first, second}; };
+    QList<AnchorLibraryFile> files{first, second};
+    options.filesProvider = [&] { return files; };
     AnchorLibraryWindow window(options);
     QCOMPARE(window.visibleFileCount(), 1);
     QVERIFY(window.selectIdentity("Case"));
     QVERIFY(window.selectIdentity("case", "point"));
     QVERIFY(!window.selectIdentity("Case", "point"));
     QVERIFY(!window.selectIdentity("CASE"));
+    QVERIFY(window.selectIdentity("case", "point"));
+    auto *table = window.findChild<Ui::Table *>("anchorLibraryFileTable");
+    QVERIFY(table && table->item(0, 1));
+    table->item(0, 1)->setText(QStringLiteral("edited before replacement"));
+    QVERIFY(backing.rename(dir.filePath("previous.pdf")));
+    QFile replacement(first.resource.location);
+    QVERIFY(replacement.open(QIODevice::WriteOnly));
+    replacement.write("replaced");
+    replacement.close();
+    std::reverse(files.begin(), files.end());
+    window.refreshLibrary();
+    QCOMPARE(window.selectedAnchorCount(), 1);
+    QCOMPARE(table->item(0, 1)->text(), QStringLiteral("edited before replacement"));
+    table->item(0, 1)->setText({});
+    for (const auto &address : {QStringLiteral("https://host/Spec?q=A"), QStringLiteral("https://HOST/Spec?q=A"),
+                                QStringLiteral("https://host/spec?q=A"), QStringLiteral("https://host/Spec?q=a")}) {
+        AnchorLibraryFile url;
+        url.resource.id = QString::number(files.size());
+        url.resource.kind = ResourceKind::Url;
+        url.resource.location = address;
+        url.resource.tags = {"marked"};
+        files.append(url);
+    }
+    window.refreshLibrary();
+    QCOMPARE(window.visibleFileCount(), 4);
+}
+
+void WidgetSmokeTest::anchorLibraryGroupsNativeCaseVariantsAndAliases()
+{
+    QTemporaryDir session;
+    QVERIFY(session.isValid());
+    session.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
+    const QString sensitive = session.filePath("sensitive");
+    const QString ordinary = session.filePath("ordinary");
+    QVERIFY(QDir().mkpath(sensitive) && QDir().mkpath(ordinary));
+#ifdef Q_OS_WIN
+    const auto sensitiveError = PinloomTest::setDirectoryCaseSensitivity(sensitive, true);
+    if (sensitiveError)
+        QSKIP(qPrintable(QStringLiteral("Case-sensitive fixture unavailable (Windows error %1)").arg(sensitiveError)));
+    const auto ordinaryError = PinloomTest::setDirectoryCaseSensitivity(ordinary, false);
+    if (ordinaryError)
+        QSKIP(qPrintable(QStringLiteral("Case-insensitive fixture unavailable (Windows error %1)").arg(ordinaryError)));
+#endif
+    const auto upper = QDir(sensitive).filePath("Spec.pdf");
+    const auto lower = QDir(sensitive).filePath("spec.pdf");
+    const auto control = QDir(ordinary).filePath("Reference.pdf");
+#ifdef Q_OS_WIN
+    const auto alias = QDir(ordinary).filePath("reference.pdf");
+#else
+    const auto alias = QDir(ordinary).filePath("./Reference.pdf");
+#endif
+    const auto writeNew = [](const QString &path, char value) {
+        QFile file(path);
+        return file.open(QIODevice::NewOnly | QIODevice::WriteOnly) && file.putChar(value) && file.flush();
+    };
+    QVERIFY(writeNew(upper, 'A'));
+#ifndef Q_OS_WIN
+    if (QFile::exists(lower))
+        QSKIP("This filesystem does not distinguish case-only names");
+#endif
+    QVERIFY(writeNew(lower, 'B'));
+    QVERIFY(writeNew(control, 'C'));
+    const auto bytes = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray{};
+    };
+    QCOMPARE(bytes(upper), QByteArray("A"));
+    QCOMPARE(bytes(lower), QByteArray("B"));
+    QCOMPARE(bytes(control), QByteArray("C"));
+    QCOMPARE(bytes(alias), QByteArray("C"));
+    const auto upperKey = resourceLocationKey(upper);
+    const auto lowerKey = resourceLocationKey(lower);
+    const auto controlKey = resourceLocationKey(control);
+    QVERIFY(upperKey != lowerKey);
+    QCOMPARE(controlKey, resourceLocationKey(alias));
+
+    SqliteLibraryRepository repository;
+    QVERIFY(repository.open(session.filePath("library.sqlite3")) && repository.initialize());
+    const auto mark = [&](const QString &file, const QString &name) {
+        InboxFileSaveRequest request;
+        request.filePath = file;
+        request.name = name;
+        request.tags = {name};
+        return saveInboxFile(repository, request);
+    };
+    const auto a = mark(upper, "Upper spelling");
+    const auto b = mark(lower, "Lower spelling");
+    const auto c = mark(control, "Control");
+    const auto reused = mark(alias, "Control");
+    QVERIFY2(a.success(), qPrintable(a.status));
+    QVERIFY2(b.success(), qPrintable(b.status));
+    QVERIFY2(c.success(), qPrintable(c.status));
+    QVERIFY2(reused.success(), qPrintable(reused.status));
+    QVERIFY(a.resourceId != b.resourceId);
+    QCOMPARE(reused.resourceId, c.resourceId);
+    const auto savedControl = repository.findResource(c.resourceId);
+    QVERIFY(savedControl);
+    auto legacy = *savedControl;
+    legacy.id = "legacy-control-alias";
+    legacy.title = "Legacy control";
+    legacy.tags = {"legacy"};
+    legacy.location = alias;
+    QVERIFY2(repository.upsertResource(legacy), qPrintable(repository.lastError()));
+
+    AnchorLibraryManagementService service(repository);
+    const auto report = service.inspectIntegrity();
+    QCOMPARE(report.missingTargetCount, 0);
+    QCOMPARE(report.duplicateResourceCount, 1);
+    QCOMPARE(report.issues.size(), 1);
+    const auto &group = report.issues.first();
+    QCOMPARE(group.kind, AnchorLibraryIssueKind::DuplicateResource);
+    QCOMPARE(group.resourceIds.size(), 2);
+    QVERIFY(group.resourceIds.contains(c.resourceId) && group.resourceIds.contains(legacy.id));
+    QVERIFY(!service.mergeResources(a.resourceId, {b.resourceId}).success);
+
+    AnchorLibraryWindowOptions options;
+    options.managementService = &service;
+    options.filesProvider = [&] {
+        QList<AnchorLibraryFile> files;
+        for (const auto &resource : repository.allResources()) {
+            AnchorLibraryFile file;
+            file.resource = resource;
+            files.append(file);
+        }
+        return files;
+    };
+    int confirmations = 0;
+    options.confirmationHandler = [&](const QString &, const QString &) { ++confirmations; return true; };
+    AnchorLibraryWindow window(options);
+    QCOMPARE(window.visibleFileCount(), 3);
+    auto *table = window.findChild<Ui::Table *>("anchorLibraryFileTable");
+    QVERIFY(table);
+    QVERIFY(window.selectIdentity(a.resourceId));
+    const int upperRow = table->currentRow();
+    QVERIFY(!window.mergeSelectedFileDuplicates());
+    QVERIFY(window.selectIdentity(b.resourceId));
+    const int lowerRow = table->currentRow();
+    QVERIFY(upperRow != lowerRow);
+    QVERIFY(!window.mergeSelectedFileDuplicates());
+    QCOMPARE(confirmations, 0);
+    QVERIFY(window.selectIdentity(c.resourceId));
+    const int controlRow = table->currentRow();
+    QVERIFY(controlRow != upperRow && controlRow != lowerRow);
+    QVERIFY(window.selectIdentity(legacy.id));
+    const int aliasRow = table->currentRow();
+    QCOMPARE(aliasRow, controlRow);
+    QVERIFY(window.mergeSelectedFileDuplicates());
+    QCOMPARE(confirmations, 1);
+    const auto remainingDuplicates = service.inspectIntegrity().duplicateResourceCount;
+    QCOMPARE(remainingDuplicates, 0);
+    QCOMPARE(window.visibleFileCount(), 3);
+    const auto remainingUpper = repository.findResource(a.resourceId);
+    const auto remainingLower = repository.findResource(b.resourceId);
+    const auto remainingControl = repository.findResource(c.resourceId);
+    const auto remainingLegacy = repository.findResource(legacy.id);
+    QVERIFY(remainingUpper && !remainingUpper->deleted && remainingLower && !remainingLower->deleted);
+    QVERIFY(remainingControl && remainingLegacy && remainingControl->deleted != remainingLegacy->deleted);
+    QCOMPARE(bytes(upper), QByteArray("A"));
+    QCOMPARE(bytes(lower), QByteArray("B"));
+    QCOMPARE(bytes(control), QByteArray("C"));
+    QCOMPARE(resourceLocationKey(upper), upperKey);
+    QCOMPARE(resourceLocationKey(lower), lowerKey);
+    QCOMPARE(resourceLocationKey(control), controlKey);
+    QCOMPARE(resourceLocationKey(alias), controlKey);
+    const QJsonObject result{
+        {"database", repository.databasePath()}, {"sensitiveDirectory", sensitive}, {"ordinaryDirectory", ordinary},
+        {"upperId", a.resourceId}, {"lowerId", b.resourceId}, {"controlId", c.resourceId}, {"aliasId", legacy.id},
+        {"upperRow", upperRow}, {"lowerRow", lowerRow}, {"controlRow", controlRow}, {"aliasRow", aliasRow},
+        {"rowsAfterMerge", window.visibleFileCount()}, {"duplicateIdsBefore", QJsonArray::fromStringList(group.resourceIds)},
+        {"duplicateGroupsAfter", remainingDuplicates}, {"upperKey", upperKey}, {"lowerKey", lowerKey},
+        {"controlKey", controlKey}, {"aliasKey", resourceLocationKey(alias)}};
+    qInfo().noquote() << "PL12_WIDGET" << QString::fromUtf8(QJsonDocument(result).toJson(QJsonDocument::Compact));
 }
 
 void WidgetSmokeTest::anchorLibraryClearsAnchorlessFileMetadataFromContextMenu()
@@ -3339,9 +3524,12 @@ void WidgetSmokeTest::singleInstanceGuardActivatesPrimaryFromSecondLaunch()
     QVERIFY2(primaryResult.isPrimary(), qPrintable(primaryResult.error));
     int activationCount = 0;
     QString activationMessage;
-    QObject::connect(&primary, &PinloomSingleInstanceGuard::activationRequested, [&](const QString &message) {
+    primary.setActivationHandler([&](const QString &message, PinloomSingleInstanceGuard::ActivationCompletion complete) {
         ++activationCount;
         activationMessage = message;
+        QTimer::singleShot(5, &primary, [message, complete] {
+            complete(message == "bad-link" ? QStringLiteral("Unknown anchor") : QString());
+        });
     });
 
     const QString customMessage = QStringLiteral("custom-activation");
@@ -3356,6 +3544,49 @@ void WidgetSmokeTest::singleInstanceGuardActivatesPrimaryFromSecondLaunch()
     QVERIFY(secondaryResult.activationSent);
     QTRY_COMPARE(activationCount, 2);
     QCOMPARE(activationMessage, QStringLiteral("activate"));
+    QVERIFY(!sendPinloomSingleInstanceMessage(serverName, "bad-link", 300, &sendError));
+    QCOMPARE(sendError, QStringLiteral("Unknown anchor"));
+    QLocalServer silent;
+    const QString silentName = serverName + "-silent";
+    QVERIFY(silent.listen(silentName));
+    int submissions = 0;
+    connect(&silent, &QLocalServer::newConnection, &silent, [&] {
+        auto *socket = silent.nextPendingConnection();
+        const auto receive = [&, socket] {
+            if (!socket->canReadLine()) return;
+            const auto request = socket->readLine().trimmed();
+            ++submissions;
+            if (request == "old-version") {
+                socket->write("ok\n");
+                socket->flush();
+                return;
+            }
+            socket->write("com");
+            socket->flush();
+            if (request == "fragmented") {
+                QTimer::singleShot(5, socket, [socket] { socket->write("pleted\n"); socket->flush(); });
+            } else if (request == "disconnected") {
+                socket->disconnectFromServer();
+            }
+        };
+        connect(socket, &QLocalSocket::readyRead, socket, receive);
+        receive();
+    });
+    PinloomSingleInstanceGuard unanswered({silentName, 120, "open-once"});
+    const auto timeout = unanswered.start();
+    QVERIFY(!timeout.succeeded());
+    QVERIFY(timeout.error.contains("did not confirm"));
+    QCOMPARE(submissions, 1);
+    QVERIFY(!unanswered.isPrimary());
+    const auto rejected = sendError;
+    QVERIFY(sendPinloomSingleInstanceMessage(silentName, "fragmented", 300, &sendError));
+    QVERIFY(!sendPinloomSingleInstanceMessage(silentName, "disconnected", 300, &sendError));
+    QVERIFY(sendError.contains("did not confirm"));
+    QVERIFY(!sendPinloomSingleInstanceMessage(silentName, "old-version", 300, &sendError));
+    QVERIFY(sendError.contains("did not confirm"));
+    QCOMPARE(submissions, 4);
+    qInfo() << "PL-16 asynchronous handler error" << rejected << "timeout" << timeout.error
+            << "timeout submissions" << 1 << "fragmented completion accepted; disconnected or old receipt:" << sendError;
 }
 
 void WidgetSmokeTest::settingsDialogRoundTripsRuntimeSettings()
@@ -5198,6 +5429,54 @@ void WidgetSmokeTest::commandPanelInboxNewCommandSavesPendingFile()
     const std::optional<ResourceUsage> usage = repository.resourceUsage(inboxResourceIdForPath(filePath));
     QVERIFY(usage.has_value());
     QVERIFY(usage->pinned);
+}
+
+void WidgetSmokeTest::commandPanelInboxCopyReportsContentConflict()
+{
+    QTemporaryDir dir;
+    dir.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
+    SqliteLibraryRepository repository;
+    QVERIFY(repository.open(dir.filePath("library.sqlite3")) && repository.initialize());
+    QFile source(dir.filePath("inbox.txt"));
+    QVERIFY(source.open(QIODevice::WriteOnly));
+    QCOMPARE(source.write("first"), 5);
+    source.close();
+    InboxFileSaveRequest request;
+    request.filePath = source.fileName();
+    request.managedLibraryDirectory = dir.filePath("managed");
+    request.mode = InboxFileArchiveMode::Copy;
+    request.name = "managed original";
+    PinloomCommandPanelOptions options;
+    options.inboxSaveRequestProvider = [&](QWidget *, const QString &) { return std::optional{request}; };
+    options.inboxSaveHandler = [&](const InboxFileSaveRequest &input) { return saveInboxFile(repository, input); };
+    PinloomCommandPanel panel(options);
+    QSignalSpy saved(&panel, &PinloomCommandPanel::inboxSaved);
+    auto *edit = panel.findChild<QLineEdit *>("commandSearchEdit");
+    QVERIFY(edit);
+    const auto submit = [&] {
+        panel.setPendingInboxFiles({source.fileName()});
+        panel.setCommandText("inbox;new");
+        return QMetaObject::invokeMethod(edit, "returnPressed", Qt::DirectConnection);
+    };
+    QVERIFY(submit());
+    QCOMPARE(saved.count(), 1);
+    const auto id = saved.first().first().toString();
+    QVERIFY(source.open(QIODevice::WriteOnly | QIODevice::Truncate));
+    QCOMPARE(source.write("other"), 5);
+    source.close();
+    request.name = "conflicting change";
+    QVERIFY(submit());
+    QCOMPARE(saved.count(), 1);
+    QVERIFY(panel.statusText().contains("contents differ"));
+    QCOMPARE(panel.pendingInboxFiles(), QStringList{source.fileName()});
+    const auto record = repository.findResource(id);
+    QVERIFY(record.has_value());
+    QCOMPARE(record->title, QStringLiteral("managed original"));
+    QFile managed(record->location);
+    QVERIFY(managed.open(QIODevice::ReadOnly));
+    QCOMPARE(managed.readAll(), QByteArray("first"));
+    qInfo() << "PL-14 command panel" << panel.statusText() << "successful saves" << saved.count()
+            << "pending" << panel.pendingInboxFiles();
 }
 
 void WidgetSmokeTest::commandPanelInboxNewReportsMissingPendingAndExplorerSelection()

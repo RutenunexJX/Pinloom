@@ -1129,11 +1129,12 @@ QList<Clip> SqliteClipRepository::searchCandidates(const ClipCandidateQuery &can
             " AND EXISTS (SELECT 1 FROM clip_tags t "
             "WHERE t.clip_id = c.id AND instr(t.tag_key, ?) > 0)");
         bindings.append(candidate.text);
-    } else {
-        if (candidate.text.isEmpty()) {
-            lastError_.clear();
-            return {};
-        }
+    } else if (candidate.text.isEmpty()) {
+        lastError_.clear();
+        return {};
+    } else if (!candidate.text.contains(QLatin1Char(' '))) {
+        // For phrases, let the streaming Qt matcher normalize whitespace before applying its limit.
+        // Raw substrings and whole-token FTS can both miss a partial word on either side of a newline.
         QString escapedFts = candidate.text;
         escapedFts.replace(QLatin1Char('"'), QStringLiteral("\"\""));
         const bool hasFtsToken = std::any_of(candidate.text.cbegin(), candidate.text.cend(), [](QChar value) {

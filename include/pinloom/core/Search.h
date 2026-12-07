@@ -10,6 +10,8 @@
 
 namespace Pinloom {
 
+enum class SearchResultKind { All, Files, Anchors };
+
 struct SearchQuery {
     SearchQuery() = default;
     explicit SearchQuery(QString queryText)
@@ -26,6 +28,7 @@ struct SearchQuery {
     int limit = 50;
     bool includeDeleted = false;
     bool deletedOnly = false;
+    SearchResultKind resultKind = SearchResultKind::All;
 };
 
 struct SearchResult {

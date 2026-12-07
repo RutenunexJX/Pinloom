@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(Pinloom
-    VERSION 0.4.29
+    VERSION 0.4.30
     DESCRIPTION "Personal and engineering material locator"
     LANGUAGES CXX
 )
@@ -516,6 +516,7 @@ add_executable(pinloom_widget_smoke_test
 target_link_libraries(pinloom_widget_smoke_test
     PRIVATE
         pinloom_widgets
+        Qt6::Network
         Qt6::Test
 )
 

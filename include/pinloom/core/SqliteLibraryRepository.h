@@ -71,7 +71,7 @@ public:
     QString databasePath() const;
     bool integrityCheck();
     bool backupDatabase(const QString &destinationPath);
-    bool restoreDatabase(const QString &sourcePath);
+    bool restoreDatabase(const QString &sourcePath, const std::function<QString()> &beforeReplace = {});
 
 private:
     bool execute(const QString &sql);

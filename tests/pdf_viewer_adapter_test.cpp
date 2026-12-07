@@ -2,6 +2,15 @@
 #include "pinloom/core/InMemoryLibraryRepository.h"
 #include "pinloom/widgets/SumatraPdfViewerAdapter.h"
 #include "pinloom/widgets/PinloomOpenService.h"
+#include "pinloom/widgets/NativePdfReader.h"
+#include "pinloom/core/PdfAnnotatedCopy.h"
+#include <QBuffer>
+#include <QFile>
+#include <QFileInfo>
+#include <QPainter>
+#include <QPdfWriter>
+#include <QRegularExpression>
+#include <QTemporaryDir>
 
 #include <QElapsedTimer>
 #include <QJsonArray>
@@ -176,6 +185,7 @@ class PdfViewerAdapterTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void checksDocumentContentBeforeOpeningNativeRegion();
     void capturesRectangleWithViewerOwnedCoordinatesAndGeometry();
     void rejectsCanceledTimedOutCrossPageAndChangedSessions();
     void opensAndVerifiesPageWithoutBlockingCaller();
@@ -184,6 +194,60 @@ private slots:
     void hungNavigationTimesOutWithoutBlockingGui();
     void openServiceRoutesPdfThroughAdapterAndRecordsOnlySuccess();
 };
+
+void PdfViewerAdapterTest::checksDocumentContentBeforeOpeningNativeRegion()
+{
+    QTemporaryDir temp;
+    temp.setAutoRemove(!qEnvironmentVariableIsSet("PINLOOM_KEEP_TEST_EVIDENCE"));
+    QFile pdf(temp.filePath("selected.pdf"));
+    const auto stamp = QDateTime::fromMSecsSinceEpoch(1700000000000).toUTC();
+    QByteArray original;
+    QBuffer buffer(&original);
+    QVERIFY(buffer.open(QIODevice::WriteOnly));
+    {
+        QPdfWriter writer(&buffer);
+        QPainter painter(&writer);
+        painter.drawText(200, 400, QStringLiteral("Original selected passage"));
+    }
+    buffer.close();
+    // Replace the page's content reference with an empty stream list of the same byte length.
+    const auto ref = QRegularExpression(QStringLiteral("/Contents\\s+\\d+\\s+0\\s+R")).match(QString::fromLatin1(original));
+    QVERIFY(ref.hasMatch());
+    QByteArray replacement = original;
+    replacement.replace(ref.capturedStart(), ref.capturedLength(), QByteArray("/Contents []").leftJustified(ref.capturedLength(), ' '));
+    auto write = [&](const QByteArray &bytes, const QDateTime &modified) {
+        if (!pdf.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        const bool ok = pdf.write(bytes) == bytes.size() && pdf.flush() && pdf.setFileTime(modified, QFileDevice::FileModificationTime);
+        pdf.close();
+        return ok;
+    };
+    QVERIFY(write(original, stamp));
+    QVERIFY(QFile::copy(pdf.fileName(), temp.filePath("original.pdf")));
+    const auto fingerprint = fingerprintPdfSource(pdf.fileName());
+    QVERIFY(fingerprint.success());
+    QJsonObject legacy{{"size",QString::number(fingerprint.size)},{"modifiedMilliseconds",QString::number(fingerprint.modifiedMilliseconds)}};
+    auto hashed = legacy;
+    hashed["sha256"] = QString::fromLatin1(fingerprint.sha256.toHex());
+    QVERIFY(verifyPdfLocatorDocument(pdf.fileName(), hashed).isEmpty());
+    QJsonObject hashOnly{{"sha256", hashed["sha256"]}};
+    QVERIFY(verifyPdfLocatorDocument(pdf.fileName(), hashOnly).isEmpty());
+    QCOMPARE(hashOnly, hashed);
+    QVERIFY(write(replacement, stamp));
+    QVERIFY(QFile::copy(pdf.fileName(), temp.filePath("replacement.pdf")));
+    QCOMPARE(QFileInfo(pdf).size(), fingerprint.size);
+    QCOMPARE(QFileInfo(pdf).lastModified().toMSecsSinceEpoch(), fingerprint.modifiedMilliseconds);
+    const auto replaced = openNativePdfReader(temp.path(),pdf.fileName(),
+        QJsonObject{{"type","sumatrapdf.rect"},{"document",hashed}},std::make_shared<std::atomic_bool>(false));
+    QVERIFY(!replaced.located && replaced.error.contains("content changed"));
+    QVERIFY(verifyPdfLocatorDocument(pdf.fileName(), legacy).isEmpty());
+    const auto newStamp = stamp.addSecs(42);
+    QVERIFY(write(original, newStamp));
+    QVERIFY(!verifyPdfLocatorDocument(pdf.fileName(), legacy).isEmpty());
+    QVERIFY(verifyPdfLocatorDocument(pdf.fileName(), hashed).isEmpty());
+    QCOMPARE(hashed["modifiedMilliseconds"].toString(), QString::number(newStamp.toMSecsSinceEpoch()));
+    qInfo() << "PL-18" << pdf.fileName() << "same-size same-mtime replacement" << replaced.error
+            << "verified identical content at new mtime" << hashed;
+}
 
 void PdfViewerAdapterTest::capturesRectangleWithViewerOwnedCoordinatesAndGeometry()
 {
